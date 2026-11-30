@@ -168,6 +168,7 @@ describe("sendJson writes in pieces", () => {
     expect([res.statusCode, res.headers["Content-Type"]]).toEqual([200, "application/json"]);
   });
 
+  // 200000 rows take 1 to 2.5 s depending on the machine; the default 5 s is too close under load, hence 30 s.
   it("leaves no drain or close listener behind, however often it waits", async () => {
     const { res, writes, count } = fakeResponse();
     const { sendJson } = await import("../http/json");
@@ -175,7 +176,6 @@ describe("sendJson writes in pieces", () => {
     expect(writes.length).toBeGreaterThan(8);
     expect(count()).toBe(0);
     expect(res.maxListeners).toBeLessThanOrEqual(2);
-    // 200000 rows take about 2.5 s on an idle machine; the default 5 s is too close under load.
   }, 30_000);
 
   it("does not serialise the rest for a caller who is gone", async () => {
