@@ -31,7 +31,7 @@ RUN npm ci --ignore-scripts --omit=dev --omit=optional \
 # nodejs24-debian13, not debian12: the debian12 tag is frozen at Node 24.14.0 (deprecated upstream) and never gets
 # another Node patch. The debian13 image is maintained. All three FROM lines are pinned by digest, which Dependabot
 # moves weekly (.github/dependabot.yml); engines asks only for Node >=24.
-FROM gcr.io/distroless/nodejs24-debian13@sha256:00828b4b52a98d4846f5b32f2bc855613e6f6f258f3040120503519ad28d654c
+FROM gcr.io/distroless/nodejs24-debian13@sha256:302890bc76ea169db085dfc12110a0a054492d74a8bdf27a62519fbaa1274413
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json ./
