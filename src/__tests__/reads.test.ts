@@ -181,6 +181,76 @@ describe("path symbols", () => {
   });
 });
 
+describe("GET /api/agent/v1/contracts follows the upstream pages (V-M-Pioneer-Trading/meta#223)", () => {
+  const ids = (from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, k) => `C${String(from + k)}`);
+  const page = (list: string[], total: number): Reply => ({ body: JSON.stringify({ data: list.map((id) => ({ id })), meta: { total, page: 1, limit: 20 } }) });
+  const answered = (text: string): string[] => (JSON.parse(text) as { id: string }[]).map((c) => c.id);
+  // A game of 45 contracts: the bare read holds the first ten, then three pages of twenty.
+  const longGame: Record<string, Reply> = {
+    "GET /proxy/my/contracts": page(ids(1, 10), 45),
+    "GET /proxy/my/contracts?page=1&limit=20": page(ids(1, 20), 45),
+    "GET /proxy/my/contracts?page=2&limit=20": page(ids(21, 40), 45),
+    "GET /proxy/my/contracts?page=3&limit=20": page(ids(41, 45), 45),
+  };
+  const longGameUrls = ["/proxy/my/contracts", "/proxy/my/contracts?page=1&limit=20", "/proxy/my/contracts?page=2&limit=20", "/proxy/my/contracts?page=3&limit=20"];
+
+  it("answers every contract in order, asking the bare route first and then pages of twenty", async () => {
+    const { app, seen } = await appWith(longGame);
+    const res = await request(app).get("/api/agent/v1/contracts").set("Authorization", SESSION);
+    expect(res.status).toBe(200);
+    expect(answered(res.text)).toEqual(ids(1, 45));
+    expect(seen.map((s) => s.url)).toEqual(longGameUrls);
+    expect(seen.every((s) => s.headers.authorization === SESSION)).toBe(true);
+  });
+
+  it("a game that fits the first page costs one bare request", async () => {
+    const { app, seen } = await appWith({ "GET /proxy/my/contracts": page(ids(1, 3), 3) });
+    const res = await request(app).get("/api/agent/v1/contracts").set("Authorization", SESSION);
+    expect(answered(res.text)).toEqual(ids(1, 3));
+    expect(seen.map((s) => s.url)).toEqual(["/proxy/my/contracts"]);
+  });
+
+  it("a first page with no data is null, whatever its total says, and no page is asked", async () => {
+    const { app, seen } = await appWith({ "GET /proxy/my/contracts": { body: '{"meta":{"total":5}}' } });
+    const res = await request(app).get("/api/agent/v1/contracts").set("Authorization", SESSION);
+    expect([res.status, res.text]).toEqual([200, "null\n"]);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("an empty page ends the walk with what was collected", async () => {
+    const { app, seen } = await appWith({ ...longGame, "GET /proxy/my/contracts?page=2&limit=20": page([], 45) });
+    const res = await request(app).get("/api/agent/v1/contracts").set("Authorization", SESSION);
+    expect(res.status).toBe(200);
+    expect(answered(res.text)).toEqual(ids(1, 20));
+    expect(seen.map((s) => s.url)).toEqual(longGameUrls.slice(0, 3));
+  });
+
+  it("a page that fails is the whole answer, relayed as a single read would be, and later pages are not asked", async () => {
+    const failing: Reply = { status: 429, body: '{"error":{"message":"slow down"}}', headers: { "Retry-After": "7" } };
+    const { app, seen } = await appWith({ ...longGame, "GET /proxy/my/contracts?page=2&limit=20": failing });
+    const res = await request(app).get("/api/agent/v1/contracts").set("Authorization", SESSION);
+    expect([res.status, res.text]).toEqual([429, "slow down\n"]);
+    expect(res.headers["retry-after"]).toBe("7");
+    expect(seen.map((s) => s.url)).toEqual(longGameUrls.slice(0, 3));
+  });
+
+  it("a page that cannot be decoded is a 502, with no partial list", async () => {
+    const { app, seen } = await appWith({ ...longGame, "GET /proxy/my/contracts?page=2&limit=20": { body: "<html>" } });
+    const res = await request(app).get("/api/agent/v1/contracts").set("Authorization", SESSION);
+    expect(res.status).toBe(502);
+    expect(res.text).not.toContain("C1");
+    expect(seen.map((s) => s.url)).toEqual(longGameUrls.slice(0, 3));
+  });
+
+  it("GET /current-agent bundles every contract too", async () => {
+    const { app, seen } = await appWith({ "GET /proxy/my/agent": { body: agent }, "GET /proxy/my/ships": { body: '{"data":[]}' }, ...longGame });
+    const res = await request(app).get("/api/agent/v1/current-agent").set("Authorization", SESSION);
+    expect(res.status).toBe(200);
+    expect((JSON.parse(res.text) as { contracts: { id: string }[] }).contracts.map((c) => c.id)).toEqual(ids(1, 45));
+    expect(seen.map((s) => s.url)).toEqual(["/proxy/my/agent", "/proxy/my/ships", ...longGameUrls]);
+  });
+});
+
 describe("GET /api/agent/v1/current-agent", () => {
   it("asks agent, ships, contracts in that order and bundles them", async () => {
     const { app, seen, centre } = await appWith({
