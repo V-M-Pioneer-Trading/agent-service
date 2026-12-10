@@ -73,6 +73,10 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   Authorization, and a hop from https to http never carries it. Times follow Go 1.25's lenient
   `time.Parse` (see `decode.ts`); an offset of a day or more is read but unencodable, and the answer is
   200 with an empty body (`UnencodableTime`). Known redirect deviations are listed in the contract README.
+* **`getMyContracts` follows the upstream pages** (`GET /contracts` and the contracts of `/current-agent`): a bare
+  `GET /my/contracts` first, then `?page=k&limit=20` from k=1 while its `meta.total` exceeds what was collected. The bare
+  request stays bare because `contract/` and `reads.test.ts` key on the exact target. A failing page is the whole answer;
+  `CallerGone` stops the walk. `getMyShips` is not paged (meta#241).
 * **Controllers** write their answers themselves (`controllers/support.ts`): tsoa would 204 a null list and
   cannot print a bigint. `controllers/models.ts` is the spec's view of the same shapes, and a type
   assertion there fails the build if it drifts from the decoder. Path symbols are read from
