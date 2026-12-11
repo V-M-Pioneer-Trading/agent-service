@@ -244,6 +244,26 @@ describe("GET /api/agent/v1/contracts follows the upstream pages (V-M-Pioneer-Tr
     expect(seen.map((s) => s.url)).toEqual(longGameUrls.slice(0, 3));
   });
 
+  it("a later page with no meta ends the walk too, keeping its own contracts", async () => {
+    const noMeta: Reply = { body: JSON.stringify({ data: ids(21, 40).map((id) => ({ id })) }) };
+    const { app, seen } = await appWith({ ...longGame, "GET /proxy/my/contracts?page=2&limit=20": noMeta });
+    const res = await request(app).get("/api/agent/v1/contracts").set("Authorization", SESSION);
+    expect(res.status).toBe(200);
+    expect(answered(res.text)).toEqual(ids(1, 40));
+    expect(seen.map((s) => s.url)).toEqual(longGameUrls.slice(0, 3));
+  });
+
+  it("an upstream that ignores the page and over-reports its total is a 502 after the cap, never a partial list", async () => {
+    const script: Record<string, Reply> = { "GET /proxy/my/contracts": page(ids(1, 10), 1000000) };
+    for (let k = 1; k <= 50; k++) script[`GET /proxy/my/contracts?page=${String(k)}&limit=20`] = page(ids(1, 20), 1000000);
+    const { app, seen } = await appWith(script);
+    const res = await request(app).get("/api/agent/v1/contracts").set("Authorization", SESSION);
+    expect(res.status).toBe(502);
+    expect(res.text).not.toContain("C1");
+    expect(seen).toHaveLength(1 + 50);
+    expect(seen.at(-1)?.url).toBe("/proxy/my/contracts?page=50&limit=20");
+  });
+
   it("a page that fails is the whole answer, relayed as a single read would be, and later pages are not asked", async () => {
     const failing: Reply = { status: 429, body: '{"error":{"message":"slow down"}}', headers: { "Retry-After": "7" } };
     const { app, seen } = await appWith({ ...longGame, "GET /proxy/my/contracts?page=2&limit=20": failing });
