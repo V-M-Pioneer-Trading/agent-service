@@ -81,7 +81,7 @@ export type Agent = Decoded<typeof agentSchema>;
 export type Ship = Decoded<typeof shipSchema>;
 export type Contract = Decoded<typeof contractSchema>;
 
-// The envelopes SpaceTraders wraps everything in. `meta` is decoded (a malformed one is a 502) and dropped.
+// The envelopes SpaceTraders wraps everything in. `meta` is decoded (a malformed one is a 502); only the contracts list reads it (`total` drives `getMyContracts`'s page walk), the rest is dropped.
 const paginationMeta = struct({ total: int64, page: int64, limit: int64 });
 export const getMyAgentResponse = struct({ data: agentSchema });
 export const getMyShipsResponse = struct({ data: list(shipSchema), meta: paginationMeta });

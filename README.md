@@ -312,6 +312,8 @@ ever needed to differ between environments.
 |---|---|---|---|
 | request timeout | 30s | `src/gateway/client.ts` | A single upstream call |
 | redirects | 10 | `src/gateway/client.ts` | Hops followed by hand, then a 504 |
+| contracts page size | 20 | `src/gateway/client.ts` | Contracts asked per page when following `GET /my/contracts` (the game's maximum) |
+| contracts page cap | 50 | `src/gateway/client.ts` | Pages read after the bare one (1000 contracts), then a 502; an upstream that ignores `page` or over-reports its total cannot spend the rate budget without end |
 | request body | 1 MiB | `src/http/body.ts` | An inbound request body |
 | introspection timeout | 1s | clerk-client | One call to auth-service, body read included. Fixed by the fixture's contract |
 | introspection answer | 64 KiB | clerk-client | auth-service's answer; anything larger is a `503` |
@@ -353,9 +355,12 @@ Things this implementation deliberately does not do, and honest gaps.
 * **History writes are best-effort.** A purchase that succeeds upstream but fails to persist
   returns 200 and logs the failure. The game state cannot be rolled back, so the history is
   allowed to be incomplete; there is no retry, no outbox, and no reconciliation job.
-* **`GET /current-agent` makes three sequential upstream calls.** They could run concurrently,
+* **`GET /current-agent` makes three sequential reads upstream, and the contracts read is itself paged.** They could run concurrently,
   but running them in series keeps this endpoint's footprint in st-gateway's shared rate budget
-  predictable. Worst-case latency is three times the single-call timeout.
+  predictable. SpaceTraders pages `/my/contracts`, so `GET /contracts` and the contracts of `/current-agent` follow the
+  pages: one bare request, and when its `meta.total` is larger than the page, `ceil(total / 20)` more at `limit=20`
+  (45 contracts: four requests; 300: sixteen). Every request spends the shared rate budget, so a long game's read costs
+  more than a short one's, and the worst-case latency grows with it: one single-call timeout per request.
 * **Error bodies are not one shape.** Auth rejections are JSON; validation and upstream errors
   are plain text. Unifying them would change the wire format for existing consumers.
 * **An upstream 401 is indistinguishable at the status-code level from an invalid session.** It means st-gateway's injected credential was rejected (auth-service has no
