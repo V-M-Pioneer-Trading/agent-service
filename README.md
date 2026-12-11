@@ -312,6 +312,7 @@ ever needed to differ between environments.
 |---|---|---|---|
 | request timeout | 30s | `src/gateway/client.ts` | A single upstream call |
 | redirects | 10 | `src/gateway/client.ts` | Hops followed by hand, then a 504 |
+| contracts page size | 20 | `src/gateway/client.ts` | Contracts asked per page when following `GET /my/contracts` (the game's maximum) |
 | request body | 1 MiB | `src/http/body.ts` | An inbound request body |
 | introspection timeout | 1s | clerk-client | One call to auth-service, body read included. Fixed by the fixture's contract |
 | introspection answer | 64 KiB | clerk-client | auth-service's answer; anything larger is a `503` |

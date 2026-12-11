@@ -115,7 +115,7 @@ describe("upstream errors", () => {
 });
 
 describe("GET /api/agent/v1/ships and /contracts", () => {
-  it("a missing or null data member is null, an empty list is [], meta is dropped but must fit", async () => {
+  it("a missing or null data member is null, an empty list is [], meta must fit", async () => {
     const { app } = await appWith({
       "GET /proxy/my/ships": { body: '{"meta":{"total":0}}' },
       "GET /proxy/my/contracts": { body: '{"data":[],"meta":{"total":"x"}}' },
@@ -219,6 +219,25 @@ describe("GET /api/agent/v1/contracts follows the upstream pages (V-M-Pioneer-Tr
 
   it("an empty page ends the walk with what was collected", async () => {
     const { app, seen } = await appWith({ ...longGame, "GET /proxy/my/contracts?page=2&limit=20": page([], 45) });
+    const res = await request(app).get("/api/agent/v1/contracts").set("Authorization", SESSION);
+    expect(res.status).toBe(200);
+    expect(answered(res.text)).toEqual(ids(1, 20));
+    expect(seen.map((s) => s.url)).toEqual(longGameUrls.slice(0, 3));
+  });
+
+  it("the latest page's total counts: a total that grows asks for more, one that shrinks stops the walk", async () => {
+    const grows = await appWith({ ...longGame, "GET /proxy/my/contracts?page=3&limit=20": page(ids(41, 60), 65), "GET /proxy/my/contracts?page=4&limit=20": page(ids(61, 65), 65) });
+    const res = await request(grows.app).get("/api/agent/v1/contracts").set("Authorization", SESSION);
+    expect(answered(res.text)).toEqual(ids(1, 65));
+    expect(grows.seen.map((s) => s.url)).toEqual([...longGameUrls, "/proxy/my/contracts?page=4&limit=20"]);
+    const shrinks = await appWith({ ...longGame, "GET /proxy/my/contracts?page=1&limit=20": page(ids(1, 20), 12) });
+    const short = await request(shrinks.app).get("/api/agent/v1/contracts").set("Authorization", SESSION);
+    expect(answered(short.text)).toEqual(ids(1, 20));
+    expect(shrinks.seen.map((s) => s.url)).toEqual(longGameUrls.slice(0, 2));
+  });
+
+  it("a later page with no data ends the walk with what was collected", async () => {
+    const { app, seen } = await appWith({ ...longGame, "GET /proxy/my/contracts?page=2&limit=20": { body: '{"meta":{"total":45}}' } });
     const res = await request(app).get("/api/agent/v1/contracts").set("Authorization", SESSION);
     expect(res.status).toBe(200);
     expect(answered(res.text)).toEqual(ids(1, 20));

@@ -99,7 +99,8 @@ export class GatewayClient {
    * largest size until as many contracts are collected as the latest page's total, or a page comes back empty. A failing
    * page is the answer, as a single read would be (no partial list).
    * shortcut: contracts offered between two page reads may shift one contract across a boundary, shown twice or not at all;
-   * not deduplicated, because contracts with no id are separate items. Rare and cosmetic.
+   * not deduplicated, because contracts with no id are separate items. Upgrade when a consumer needs each contract exactly
+   * once or a duplicate is reported: then dedupe by id, keeping the empty id out of it.
    */
   async getMyContracts(caller: Caller): Promise<Contract[] | null> {
     const first = await this.request("GET", "/my/contracts", caller, getMyContractsResponse);
