@@ -364,14 +364,15 @@ describe("answers Go cannot encode, and answers too big for one string", () => {
   });
 
   it("a long list goes out in pieces, whole", async () => {
-    const items = Array.from({ length: 30000 }, (_, k) => `{"symbol":"S${String(k)}","registration":{"name":"${"x".repeat(60)}"}}`).join(",");
+    // each ship goes out as a full ship (about 1.2 kB), so 4000 clear 3 MiB and take several 1 MiB pieces
+    const items = Array.from({ length: 4000 }, (_, k) => `{"symbol":"S${String(k)}","registration":{"name":"${"x".repeat(60)}"}}`).join(",");
     const { app } = await appWith({ "GET /proxy/my/ships": { body: `{"data":[${items}]}` } });
     const res = await request(app).get("/api/agent/v1/ships").set("Authorization", SESSION);
     expect(res.status).toBe(200);
     expect(res.text.length).toBeGreaterThan(3 << 20);
     const ships = JSON.parse(res.text) as { symbol: string }[];
-    expect(ships).toHaveLength(30000);
-    expect(ships[29999]?.symbol).toBe("S29999");
+    expect(ships).toHaveLength(4000);
+    expect(ships[3999]?.symbol).toBe("S3999");
   });
 });
 
