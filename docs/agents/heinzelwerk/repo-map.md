@@ -32,7 +32,7 @@ Verified against 0502eba 2026-10-29.
 
 ## Money paths
 - No SpaceTraders credential here; st-gateway injects it. `CLAUDE.md:153`
-- `GatewayClient`: acceptContract/fulfillContract `src/gateway/client.ts:103-109`; purchaseShip POST `/my/ships` `:113-116`; purchaseCargo/sellCargo POST `/my/ships/{s}/purchase|sell` `:119-131`.
+- `GatewayClient`: acceptContract/fulfillContract `src/gateway/client.ts:128-135`; purchaseShip POST `/my/ships` `:138-141`; purchaseCargo/sellCargo POST `/my/ships/{s}/purchase|sell` `:144-157`.
 - After the gateway answers: persistShipPurchase `src/controllers/ships.controller.ts:42`, persistCargoTrade `:79`, persistContract `src/controllers/contracts.controller.ts:59`; failures logged, never fail the request. `src/persistence.ts:53-60`
 - POST deliveries makes no gateway call; inserts a row, answers 500 on DB failure (not best effort). `src/controllers/contracts.controller.ts:86-89`
 

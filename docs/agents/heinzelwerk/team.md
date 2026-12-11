@@ -20,7 +20,7 @@ How heinzelwerk agents work in this repo. Mode rules (single repo vs workspace) 
 - **Risk areas** (validator reviews diffs touching these on Opus):
   - `src/auth.ts:22-44` `routePolicy`: every route's access tier; `none`/`ignore` on a mutating method must stay a startup error (`src/auth.ts:65-70`)
   - `GET /api/agent/v1/contracts/:contractId/deliveries` and `GET /api/agent/v1/transactions` (`src/auth.ts:42-43`): `none`, served from MySQL to anyone
-  - `src/gateway/client.ts:103-131`: accept/fulfill/purchase-ship/purchase-cargo/sell-cargo move game credits via st-gateway; no SpaceTraders credential may enter this repo (`CLAUDE.md:153`)
+  - `src/gateway/client.ts:128-157`: accept/fulfill/purchase-ship/purchase-cargo/sell-cargo move game credits via st-gateway; no SpaceTraders credential may enter this repo (`CLAUDE.md:153`)
   - `src/persistence.ts:53-60`, `src/controllers/ships.controller.ts:42`, `src/controllers/contracts.controller.ts:59`: history writes after the game acted must never fail the request (`CLAUDE.md:164`)
   - `src/db/migrate.ts:97-106`: runs every boot on prod MySQL; schema shared with the Go image for rollback (`src/db/migrate.ts:2-3`); statements must be idempotent
   - `contract/**`: pinned parity suite; never edit to make code pass
@@ -34,5 +34,5 @@ How heinzelwerk agents work in this repo. Mode rules (single repo vs workspace) 
 - **Contracts** (see team-modes **Contract changes**; validator checks every diff touching these):
   - API: `openapi.json` (committed, `npm run openapi`; synced to meta `../meta/openapi/agent-service.json` by `.github/workflows/container.yml:336-338`) = single source of truth backend ↔ frontend · provider backend
   - Provided: `/api/agent/v1/*` per `src/auth.ts:22-44`, `GET /health`, `GET /api/agent/health` · consumers command-interface (`../command-interface/src/api/agentService.ts:21`), automation-service (`../automation-service/src/gameClients.ts:351,358-383,410,422`), fleet-service (`../fleet-service/src/controllers/contracts.controller.ts:50`)
-  - Consumed: st-gateway `ST_GATEWAY_URL` + `/proxy` (`src/config.ts:234`, calls `src/gateway/client.ts:103-131`) · provider st-gateway; auth-service `POST /auth/v1/introspect` via clerk-client v2.0.1 (`package.json:24`, env `src/config.ts:184-188`) · provider auth-service
+  - Consumed: st-gateway `ST_GATEWAY_URL` + `/proxy` (`src/config.ts:234`, calls `src/gateway/client.ts:128-157`) · provider st-gateway; auth-service `POST /auth/v1/introspect` via clerk-client v2.0.1 (`package.json:24`, env `src/config.ts:184-188`) · provider auth-service
   - Vendored: `contract/fixtures/gateway-errors.json`, copy of meta `../meta/fixtures/gateway-errors.json` (line 2 differs), pinned in `contract/fixtures/SOURCE.txt:5` · provider meta; re-vendor steps `contract/fixtures/SOURCE.txt:14-20`
