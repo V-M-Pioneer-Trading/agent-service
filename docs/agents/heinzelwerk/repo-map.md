@@ -19,27 +19,28 @@ Verified against 0502eba 2026-10-29.
 
 ## Entry points and auth
 - Every route is in `routePolicy`. `src/auth.ts:22-44`
-- An unlisted route, or `none`/`ignore` on a mutating method, throws at startup. `src/auth.ts:65-70`; app also `secured()` `src/server.ts:125`
+- An unlisted route, or `none`/`ignore` on a mutating method, throws at startup. `src/auth.ts:65-70`; app also `secured()` `src/server.ts:128`
 - `session`: GET `/api/agent/v1/{current-agent,agent,ships,ships/:shipSymbol,contracts,contracts/:contractId}`. `src/auth.ts:26-31`
 - `fleet:control` (`src/auth.ts:15`): POST contracts/:id/{accept,fulfill}, ships/purchase, ships/:sym/{purchase,sell}, contracts/:id/deliveries (meta#71). `src/auth.ts:34-39`
-- Verification is a question to auth-service via clerk-client; `AUTH_INTROSPECTION_*` required, process exits before the DB wait. `src/config.ts:184-188`, `src/server.ts:191-194`
+- Verification is a question to auth-service via clerk-client; `AUTH_INTROSPECTION_*` required, process exits before the DB wait. `src/config.ts:184-188`, `src/server.ts:200-203`
 
 ## Unauthenticated routes
 - GET `/health`, GET `/api/agent/health`: `ignore`. `src/auth.ts:23-24`
 - `/api/agent/swagger/` (GET/HEAD, page and whitelisted assets): `ignoreCredentials`; bare path and other methods 404. `src/swagger.ts:94`, `src/swagger.ts:63-66`
 - GET `contracts/:id/deliveries` and GET `/transactions`: `none`, served from MySQL to anyone; a bad presented token is 401. `src/auth.ts:42-43`
-- Any OPTIONS: CORS middleware answers 204 before auth. `src/http/cors.ts:16-19`, `src/server.ts:151`
+- Any OPTIONS: CORS middleware answers 204 before auth. `src/http/cors.ts:16-19`, `src/server.ts:155`
 
 ## Money paths
-- No SpaceTraders credential here; st-gateway injects it. `CLAUDE.md:153`
+- No SpaceTraders credential here; st-gateway injects it. `CLAUDE.md:160`
 - `GatewayClient`: acceptContract/fulfillContract `src/gateway/client.ts:128-135`; purchaseShip POST `/my/ships` `:138-141`; purchaseCargo/sellCargo POST `/my/ships/{s}/purchase|sell` `:144-157`.
-- After the gateway answers: persistShipPurchase `src/controllers/ships.controller.ts:42`, persistCargoTrade `:79`, persistContract `src/controllers/contracts.controller.ts:59`; failures logged, never fail the request. `src/persistence.ts:53-60`
+- After the gateway answers: persistShipPurchase `src/controllers/ships.controller.ts:43`, persistCargoTrade `:86`, persistContract `src/controllers/contracts.controller.ts:59`; failures logged, never fail the request. `src/persistence.ts:53-60`
 - POST deliveries makes no gateway call; inserts a row, answers 500 on DB failure (not best effort). `src/controllers/contracts.controller.ts:86-89`
 
 ## Calls and called-by
-- Out: st-gateway `ST_GATEWAY_URL` (default `http://localhost:3002`), trailing slashes trimmed, plus `/proxy`. `src/config.ts:217`, `src/config.ts:234`
+- Out: st-gateway `ST_GATEWAY_URL` (default `http://localhost:3002`), trailing slashes trimmed, plus `/proxy`. `src/config.ts:219`, `src/config.ts:238`
+- Out: automation-service hand-control verdict before a hand purchase/sell (`GET {AUTOMATION_SERVICE_URL}/autopilot/ships/{ship}/hand-control`, 2 s timeout, no Authorization sent): `src/handControl.ts`; default `http://localhost:3003/api/automation/v1`, `src/config.ts`
 - Out: auth-service via clerk-client v2.0.1 release tarball. `package.json:24`
-- Out: MySQL, defaults host `mysql`, user `root`, db `vnm-agent-db`. `src/config.ts:238-242`
+- Out: MySQL, defaults host `mysql`, user `root`, db `vnm-agent-db`. `src/config.ts:243-247`
 - In: command-interface `../command-interface/src/api/agentService.ts:21-46`; automation-service `../automation-service/src/gameClients.ts:351-383` (`agentShipAction` :351, sell :410, purchase :422); fleet-service POST deliveries `../fleet-service/src/controllers/contracts.controller.ts:50`.
 - In: Caddy routes `/api/agent/*`. `../V-M-Pioneer-Trading_infrastructure/caddy/Caddyfile.tftpl:54`
 - No sibling calls GET `/transactions` or GET deliveries (verified 2026-10-29 @ 0502eba: grep across sibling checkouts, per map).
@@ -58,7 +59,7 @@ Verified against 0502eba 2026-10-29.
 - Scripts build/typecheck/test (pretest runs codegen): `package.json:12-13`, `:19-20`; lint `package.json:18`.
 - Real MySQL tests: `TEST_MYSQL_HOST=127.0.0.1 npm test`; contract: build, then `node scripts/run-contract.cjs` with `CONTRACT_MYSQL_*`. `CLAUDE.md:19-22`
 - Post-deploy prod probe, safe to re-run: `OPERATOR_TOKEN=<fleet:control session> node scripts/cutover-probe.mjs --strict` (`--dry-run` calls nothing). `scripts/cutover-probe.mjs:5-26`
-- Env defaults: PORT 80, `CORS_ALLOWED_ORIGIN`, `ST_GATEWAY_URL`, `MYSQL_*`. `src/config.ts:233-242`
+- Env defaults: PORT 80, `CORS_ALLOWED_ORIGIN`, `ST_GATEWAY_URL`, `MYSQL_*`. `src/config.ts:237-247`
 - Lockfiles `package-lock.json`, `contract/package-lock.json`. `.github/workflows/container.yml:69`, `:133`
 
 ## CI and deploy
@@ -73,11 +74,11 @@ Verified against 0502eba 2026-10-29.
 - Required checks `test`, `image`, `contract`; names fixed. `CLAUDE.md:27-28`
 
 ## Patterns
-- New route: tsoa method + `routePolicy` entry + contract case + `npm run openapi`. `CLAUDE.md:250-251`
-- New upstream call: `GatewayClient` method + `src/gateway/schema.ts`. `CLAUDE.md:249`
-- No body parser, query parser off. `src/server.ts:120`, `:136`
+- New route: tsoa method + `routePolicy` entry + contract case + `npm run openapi`. `CLAUDE.md:257-258`
+- New upstream call: `GatewayClient` method + `src/gateway/schema.ts`. `CLAUDE.md:256`
+- No body parser, query parser off. `src/server.ts:123`, `:139`
 - Path symbols read with `lastSegmentOf` `src/http/muxCompat.ts:86`, re-escaped with `pathEscape` `src/http/muxCompat.ts:80`.
-- New dependency: line in `allowed-dependencies.txt` plus `npm run snapshot:deps`. `CLAUDE.md:257`
+- New dependency: line in `allowed-dependencies.txt` plus `npm run snapshot:deps`. `CLAUDE.md:264`
 - Lint: shared `base`, ignores `contract/`. `eslint.config.mjs:1,10`; eslint-config tarball v1.2.0 `package.json:34`; disables need `-- <why>` `CLAUDE.md:18`.
 
 ## Traps

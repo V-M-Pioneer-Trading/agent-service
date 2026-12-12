@@ -291,6 +291,7 @@ That inconsistency is deliberate for now — see known limitations.
 | `AUTH_INTROSPECTION_URL` | — | **Required.** The FULL introspection endpoint, e.g. `http://localhost:3005/auth/v1/introspect`, POSTed to verbatim. http(s) only; no credentials, query or fragment |
 | `AUTH_INTROSPECTION_SECRET` | — | **Required.** Sent as `X-Introspection-Secret`. Never logged, never echoed in an error. Not the vault's `AUTH_SERVICE_SHARED_SECRET` |
 | `ST_GATEWAY_URL` | `http://localhost:3002` | st-gateway's base address; `/proxy` is appended. Read once at startup |
+| `AUTOMATION_SERVICE_URL` | `http://localhost:3003/api/automation/v1` | automation-service base URL, asked before a hand purchase or sell on a ship (409 `ship_on_autopilot` when the autopilot drives it; 503 `autopilot_state_unavailable` when that cannot be confirmed; a refused connection or 404 allows). Trailing slashes trimmed; logged at startup |
 | `CORS_ALLOWED_ORIGIN` | `http://localhost:3000` | The single frontend origin allowed to call this service |
 | `PORT` | `80` | Listen port |
 | `MYSQL_HOST` | `mysql` | |

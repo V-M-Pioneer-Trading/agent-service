@@ -13,9 +13,10 @@ import { setUpDatabase } from "./db/setup";
 import { CallerGone, GatewayClient } from "./gateway/client";
 import { UnreadableAnswer, UpstreamError, writeUpstreamError } from "./gateway/errors";
 import { declaring, routePolicy, type Policy, type Registrar } from "./auth";
-import { ConfigError, loadConfig, type Config } from "./config";
+import { ConfigError, DEFAULT_AUTOMATION_URL, loadConfig, type Config } from "./config";
 import { RegisterRoutes } from "./generated/routes";
 import { corsHeaders } from "./http/cors";
+import { HAND_CONTROL_LOCAL, HandControlRefusal, createFetchVerdict, type VerdictSource } from "./handControl";
 import { goJson, sendText, TextAnswer } from "./http/json";
 import { muxCompat, terminalAnswer } from "./http/muxCompat";
 import { mountSwagger } from "./swagger";
@@ -95,6 +96,8 @@ export interface AppDeps {
   readonly gateway: GatewayClient;
   /** The history tables: what the writes record and the public reads serve. */
   readonly history: HistoryStore;
+  /** Where the autopilot gate gets its verdict (handControl.ts); automation-service on its default address if not given. */
+  readonly verdictSource?: VerdictSource;
   /** Where a failed best-effort write is logged; the console's error stream if not given. */
   readonly errorLog?: (line: string) => void;
   /** Replaces the policy table (tests). */
@@ -125,6 +128,7 @@ export function createApp(deps: AppDeps) {
   const app = secured(express());
   app.locals[GATEWAY_LOCAL] = deps.gateway;
   app.locals[HISTORY_LOCAL] = deps.history;
+  app.locals[HAND_CONTROL_LOCAL] = deps.verdictSource ?? createFetchVerdict(DEFAULT_AUTOMATION_URL);
   app.locals[ERROR_LOG_LOCAL] = deps.errorLog ?? ((line: string) => { console.error(line); });
   app.disable("x-powered-by");
   app.set("etag", false);
@@ -167,6 +171,11 @@ export function createApp(deps: AppDeps) {
     }
     // The caller left; nobody is there to answer, and the gateway did nothing wrong.
     if (err instanceof CallerGone) return;
+    if (err instanceof HandControlRefusal) {
+      // JSON, not the usual text body: command-interface's errorMessage shows only a JSON message.
+      res.status(err.status).json({ error: { code: err.code, message: err.message } });
+      return;
+    }
     if (err instanceof TextAnswer) {
       sendText(res, err.status, err.message);
       return;
@@ -210,6 +219,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
       corsAllowedOrigin: config.corsAllowedOrigin,
       auth: createExpressAuth(config.introspection),
       gateway: new GatewayClient(config.gatewayProxyUrl),
+      verdictSource: createFetchVerdict(config.automationServiceUrl),
       history: new HistoryStore(sql),
       log: (line) => { console.log(line); },
     });
@@ -221,7 +231,9 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   // Reading is bounded like the Go server's; writing deliberately is not. connectionsCheckingInterval (default 30 s)
   // is how often Node looks for requests past headersTimeout, so it is what makes 10 s mean 10 s.
   const server = createHttpServer(app);
-  server.listen(config.port, () => { console.log(`agent-service listening on :${String(config.port)}`); });
+  server.listen(config.port, () => { console.log(`agent-service listening on :${String(config.port)}`);
+    console.log(`hand-control gate asks ${config.automationServiceUrl}`);
+  });
   server.on("error", (err) => {
     console.error(err);
     process.exit(1);
