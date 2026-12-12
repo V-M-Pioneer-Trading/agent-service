@@ -268,19 +268,19 @@ describe("the direct-dependency check", () => {
       entry(lock, ESLINT_PATH).resolved = evil;
       const out = problems(pkg, lock);
       expect(out).toMatch(/eslint-config must be an eslint-config GitHub release tarball URL in devDependencies/);
-      expect(out).toMatch(/eslint-config is version 1\.1\.0 but its release URL is 1\.0\.0/);
+      expect(out).toMatch(/eslint-config is version 1\.2\.0 but its release URL is 1\.0\.0/);
     });
 
     it("refuses the lockfile's version when it differs from the version in its release URL", () => {
       const { pkg, lock } = fresh();
       entry(lock, ESLINT_PATH).version = "1.0.9";
-      expect(problems(pkg, lock)).toMatch(/eslint-config is version 1\.0\.9 but its release URL is 1\.1\.0/);
+      expect(problems(pkg, lock)).toMatch(/eslint-config is version 1\.0\.9 but its release URL is 1\.2\.0/);
     });
 
     it("refuses the lockfile's root devDependencies naming it differently from package.json", () => {
       const { pkg, lock } = fresh();
       pkg.devDependencies[ESLINT] = release("1.0.9");
-      expect(problems(pkg, lock)).toMatch(/eslint-config resolves from .*v1\.1\.0.*not from the URL package\.json declares/);
+      expect(problems(pkg, lock)).toMatch(/eslint-config resolves from .*v1\.2\.0.*not from the URL package\.json declares/);
     });
 
     it("refuses any other entry resolved to the eslint-config release asset", () => {

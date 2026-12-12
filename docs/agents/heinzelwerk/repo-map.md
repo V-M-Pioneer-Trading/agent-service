@@ -78,7 +78,7 @@ Verified against 0502eba 2026-10-29.
 - No body parser, query parser off. `src/server.ts:120`, `:136`
 - Path symbols read with `lastSegmentOf` `src/http/muxCompat.ts:86`, re-escaped with `pathEscape` `src/http/muxCompat.ts:80`.
 - New dependency: line in `allowed-dependencies.txt` plus `npm run snapshot:deps`. `CLAUDE.md:257`
-- Lint: shared `base`, ignores `contract/`. `eslint.config.mjs:1,10`; eslint-config tarball v1.1.0 `package.json:34`; disables need `-- <why>` `CLAUDE.md:18`.
+- Lint: shared `base`, ignores `contract/`. `eslint.config.mjs:1,10`; eslint-config tarball v1.2.0 `package.json:34`; disables need `-- <why>` `CLAUDE.md:18`.
 
 ## Traps
 - `lint` does not run codegen; CI runs it after typecheck. `.github/workflows/container.yml:81-86`
