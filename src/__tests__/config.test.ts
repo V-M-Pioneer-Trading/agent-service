@@ -266,3 +266,15 @@ describe("the other variables keep Go's defaults", () => {
     }
   });
 });
+
+describe("AUTOMATION_SERVICE_URL (the hand-control gate, meta#191)", () => {
+  it("defaults to automation-service on production's host networking", () => {
+    expect(loadConfig(base).automationServiceUrl).toBe("http://localhost:3003/api/automation/v1");
+  });
+
+  it("is read from the environment with trailing slashes trimmed", () => {
+    expect(loadConfig(withEnv({ AUTOMATION_SERVICE_URL: "http://automation.internal:3003/api/automation/v1//" })).automationServiceUrl).toBe(
+      "http://automation.internal:3003/api/automation/v1",
+    );
+  });
+});

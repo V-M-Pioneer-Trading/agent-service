@@ -208,6 +208,8 @@ export interface Config {
   /** ST_GATEWAY_URL with every trailing slash trimmed and "/proxy" appended. */
   readonly gatewayProxyUrl: string;
   readonly corsAllowedOrigin: string;
+  /** AUTOMATION_SERVICE_URL with every trailing slash trimmed: asked before a hand trade on a ship (meta#191). */
+  readonly automationServiceUrl: string;
   readonly introspection: IntrospectionConfig;
   /** MYSQL_*: the pool is opened from these before any port is bound (db/setup.ts). */
   readonly mysql: MySqlConfig;
@@ -215,6 +217,8 @@ export interface Config {
 
 export const DEFAULT_PORT = "80";
 export const DEFAULT_GATEWAY_URL = "http://localhost:3002";
+/** Production host networking: automation-service listens on 3003. */
+export const DEFAULT_AUTOMATION_URL = "http://localhost:3003/api/automation/v1";
 export const DEFAULT_CORS_ORIGIN = "http://localhost:3000";
 
 /** Go's `":" + port` fails to listen on anything that is not a TCP port; Node would treat a word as a pipe name. */
@@ -233,6 +237,7 @@ export function loadConfig(env: Env = process.env): Config {
     port: parsePort(getEnv(env, "PORT", DEFAULT_PORT)),
     gatewayProxyUrl: getEnv(env, "ST_GATEWAY_URL", DEFAULT_GATEWAY_URL).replace(/\/+$/, "") + "/proxy",
     corsAllowedOrigin: getEnv(env, "CORS_ALLOWED_ORIGIN", DEFAULT_CORS_ORIGIN),
+    automationServiceUrl: getEnv(env, "AUTOMATION_SERVICE_URL", DEFAULT_AUTOMATION_URL).replace(/\/+$/, ""),
     introspection,
     mysql: {
       host: getEnv(env, "MYSQL_HOST", "mysql"),

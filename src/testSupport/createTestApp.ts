@@ -7,6 +7,7 @@ import { createExpressAuth, type CenterAnswer, type Introspector } from "@v-m-pi
 import { HistoryStore } from "../db/history";
 import type { Sql } from "../db/sql";
 import { GatewayClient } from "../gateway/client";
+import type { Verdict } from "../handControl";
 import { createApp, type AppDeps } from "../server";
 
 export const TEST_ORIGIN = "https://contract.example.test";
@@ -39,12 +40,16 @@ export function stubCentre(answer: CenterAnswer = { state: "unavailable" }) {
 }
 
 /* eslint-enable @typescript-eslint/require-await -- end of the Promise-returning doubles */
+/** Every ship is hand-controllable unless a test passes its own verdict source. */
+const allowAll = (): Promise<Verdict> => Promise.resolve({ kind: "verdict", allowed: true, reason: "" });
+
 export function createTestApp(overrides: Partial<AppDeps> = {}, centre = stubCentre()) {
   const app = createApp({
     corsAllowedOrigin: TEST_ORIGIN,
     auth: createExpressAuth(centre.introspector),
     gateway: noGateway,
     history: noHistory,
+    verdictSource: allowAll,
     ...overrides,
   });
   return { app, centre };

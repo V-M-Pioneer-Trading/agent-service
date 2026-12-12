@@ -6,8 +6,9 @@ import type { MarketTransactionResult as DecodedResult } from "../gateway/schema
 import { decodeBody } from "../http/body";
 import { TextAnswer } from "../http/json";
 import { segmentFromEnd } from "../http/muxCompat";
+import { requireHandControl } from "../handControl";
 import { persistCargoTrade, persistShipPurchase } from "../persistence";
-import type { CargoTransactionRequest, MarketTransactionResult, PurchaseShipRequest, PurchaseShipResult } from "./models";
+import type { CargoTransactionRequest, HandControlErrorBody, MarketTransactionResult, PurchaseShipRequest, PurchaseShipResult } from "./models";
 import { answer, callerOf, errorLogOf, gatewayOf, historyOf } from "./support";
 
 /**
@@ -48,6 +49,8 @@ export class ShipsController extends Controller {
    * @param shipSymbol Ship symbol
    */
   @Tags("ships")
+  @Response<HandControlErrorBody>(409, "the ship is on autopilot: take manual control first")
+  @Response<HandControlErrorBody>(503, "the autopilot state could not be confirmed, or auth-service could not be asked")
   @Post("ships/{shipSymbol}/purchase")
   public async purchaseCargo(@Path() shipSymbol: string, @Request() req: ExpressRequest, @Body() _trade?: CargoTransactionRequest): Promise<MarketTransactionResult> {
     return await this.tradeCargo(req, "PURCHASE", (gateway, caller, ship, good, units) => gateway.purchaseCargo(caller, ship, good, units));
@@ -58,6 +61,8 @@ export class ShipsController extends Controller {
    * @param shipSymbol Ship symbol
    */
   @Tags("ships")
+  @Response<HandControlErrorBody>(409, "the ship is on autopilot: take manual control first")
+  @Response<HandControlErrorBody>(503, "the autopilot state could not be confirmed, or auth-service could not be asked")
   @Post("ships/{shipSymbol}/sell")
   public async sellCargo(@Path() shipSymbol: string, @Request() req: ExpressRequest, @Body() _trade?: CargoTransactionRequest): Promise<MarketTransactionResult> {
     return await this.tradeCargo(req, "SELL", (gateway, caller, ship, good, units) => gateway.sellCargo(caller, ship, good, units));
@@ -75,6 +80,8 @@ export class ShipsController extends Controller {
     }
     // The ship is the second to last segment of the decoded path, as bytes; the history takes it from here, not from the answer.
     const ship = segmentFromEnd(req, 1);
+    // Spend-path guard (meta#191): after validation, before the gateway; a refusal makes no st-gateway call.
+    await requireHandControl(req, ship);
     const result = await call(gatewayOf(req), callerOf(req), ship, body.symbol, body.units);
     await persistCargoTrade(historyOf(req), type, ship, result, errorLogOf(req));
     return await answer<MarketTransactionResult>(req, result);

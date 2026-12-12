@@ -719,6 +719,35 @@
         "type": "object",
         "additionalProperties": false
       },
+      "HandControlErrorBody": {
+        "description": "The refusal of a hand trade (409, 503): JSON, unlike the other error bodies of this service.",
+        "properties": {
+          "error": {
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string",
+                "enum": [
+                  "ship_on_autopilot",
+                  "autopilot_state_unavailable"
+                ]
+              }
+            },
+            "required": [
+              "message",
+              "code"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
       "CargoTransactionRequest": {
         "properties": {
           "symbol": {
@@ -1168,6 +1197,16 @@
               }
             }
           },
+          "409": {
+            "description": "the ship is on autopilot: take manual control first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandControlErrorBody"
+                }
+              }
+            }
+          },
           "502": {
             "description": "st-gateway answered with something unreadable",
             "content": {
@@ -1179,11 +1218,11 @@
             }
           },
           "503": {
-            "description": "auth-service could not be asked",
+            "description": "the autopilot state could not be confirmed, or auth-service could not be asked",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/HandControlErrorBody"
                 }
               }
             }
@@ -1271,6 +1310,16 @@
               }
             }
           },
+          "409": {
+            "description": "the ship is on autopilot: take manual control first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandControlErrorBody"
+                }
+              }
+            }
+          },
           "502": {
             "description": "st-gateway answered with something unreadable",
             "content": {
@@ -1282,11 +1331,11 @@
             }
           },
           "503": {
-            "description": "auth-service could not be asked",
+            "description": "the autopilot state could not be confirmed, or auth-service could not be asked",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/HandControlErrorBody"
                 }
               }
             }

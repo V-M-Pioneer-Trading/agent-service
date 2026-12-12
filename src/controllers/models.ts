@@ -285,6 +285,14 @@ export interface MarketTransaction {
   timestamp: string;
 }
 
+/** The refusal of a hand trade (409, 503): JSON, unlike the other error bodies of this service. */
+export interface HandControlErrorBody {
+  error: {
+    code: "ship_on_autopilot" | "autopilot_state_unavailable";
+    message: string;
+  };
+}
+
 /** The new ship, what it cost and what the agent has left. */
 export interface PurchaseShipResult {
   agent: Agent;

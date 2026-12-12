@@ -132,6 +132,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/auth.ts` | `routePolicy` (the authorization table), `declaring()`, `secured()`, `fleet:control` | clerk-client |
 | `src/controllers/*.controller.ts` | The routes, tsoa-annotated; they shape requests and responses | `gateway`, `db`, `persistence` |
 | `src/controllers/support.ts`, `models.ts` | Answer writers, path-symbol helpers; the spec's view of the shapes | `http`, `gateway` |
+| `src/handControl.ts` | The autopilot gate: `requireHandControl(req, ship)`, `createFetchVerdict`, the 409/503 refusal (answered as JSON by the app error handler). Called by every route that acts on one ship, after body validation and before the gateway | `clerk-client` (`kindOf`), `http/muxCompat` |
 | `src/gateway/` | The only outbound HTTP to st-gateway: `client.ts`, `decode.ts`, `schema.ts`, `json.ts`, `location.ts`, `errors.ts` | stdlib |
 | `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `history.ts` (rows), `time.ts` | `mysql2` |
 | `src/persistence.ts` | Best-effort history writes after the game confirms | `db` |
@@ -145,7 +146,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 
 * `db`, `gateway` and `http` never import `controllers`. `db` and `gateway` never import each other; they are
   joined only in controllers and `persistence.ts`.
-* Only `gateway/client.ts` and clerk-client make outbound HTTP calls. A new upstream call is a method on
+* Only `gateway/client.ts`, `handControl.ts` and clerk-client make outbound HTTP calls. `handControl.ts` is the autopilot gate (meta#191): one loopback GET to automation-service per operator hand trade, never carrying the caller's Authorization; it is the single exception, so do not copy it. A new upstream call to st-gateway is a method on
   `GatewayClient`, not a `fetch` in a handler.
 * Only `db` writes SQL. Handlers call named functions, never build queries.
 * Nothing in this module parses, decodes or logs a token, or logs the introspection secret. No JWT library is
