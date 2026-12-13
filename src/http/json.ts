@@ -26,10 +26,13 @@ export const goJson: RequestHandler = (_req: Request, res: Response, next: NextF
  */
 export class TextAnswer extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** Headers to send with it (a 503's Retry-After). */
+  readonly headers: Readonly<Record<string, string>>;
+  constructor(status: number, message: string, headers: Record<string, string> = {}) {
     super(message);
     this.name = "TextAnswer";
     this.status = status;
+    this.headers = headers;
   }
 }
 

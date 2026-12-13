@@ -7,9 +7,9 @@ import { decodeBody } from "../http/body";
 import { TextAnswer } from "../http/json";
 import { segmentFromEnd } from "../http/muxCompat";
 import { requireHandControl } from "../handControl";
-import { persistCargoTrade, persistShipPurchase } from "../persistence";
+import { persistCargoTrade, persistShipPurchase, utf8 } from "../persistence";
 import type { CargoTransactionRequest, HandControlErrorBody, MarketTransactionResult, PurchaseShipRequest, PurchaseShipResult } from "./models";
-import { answer, callerOf, errorLogOf, gatewayOf, historyOf } from "./support";
+import { answer, callerOf, copyOf, errorLogOf, gatewayOf, historyOf } from "./support";
 
 /**
  * The ship writes: they move credits, so they live here and not in fleet-service, which does not own
@@ -40,7 +40,10 @@ export class ShipsController extends Controller {
       throw new TextAnswer(400, "shipType and waypointSymbol are required");
     }
     const result = await gatewayOf(req).purchaseShip(callerOf(req), body.shipType, body.waypointSymbol);
+    const receivedAt = new Date();
     await persistShipPurchase(historyOf(req), result, errorLogOf(req));
+    // The stored copy follows the answer (meta#297); it never fails the purchase.
+    await copyOf(req).apply({ method: "POST", path: "/my/ships", body: null, data: result, receivedAt });
     return await answer<PurchaseShipResult>(req, result);
   }
 
@@ -83,7 +86,13 @@ export class ShipsController extends Controller {
     // Spend-path guard (meta#191): after validation, before the gateway; a refusal makes no st-gateway call.
     await requireHandControl(req, ship);
     const result = await call(gatewayOf(req), callerOf(req), ship, body.symbol, body.units);
+    const receivedAt = new Date();
     await persistCargoTrade(historyOf(req), type, ship, result, errorLogOf(req));
+    // The stored copy follows the answer (meta#297); a ship symbol that is not UTF-8 is not one the copy can hold.
+    const symbol = utf8(ship);
+    if (symbol !== null) {
+      await copyOf(req).apply({ method: "POST", path: `/my/ships/${encodeURIComponent(symbol)}/${type === "PURCHASE" ? "purchase" : "sell"}`, body: null, data: result, receivedAt });
+    }
     return await answer<MarketTransactionResult>(req, result);
   }
 }

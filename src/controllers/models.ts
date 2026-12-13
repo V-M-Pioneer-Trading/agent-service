@@ -364,6 +364,53 @@ export interface Transaction {
   occurredAt: string;
 }
 
+// --- the stored copy of the game (meta#297)
+
+/** How the copy stands. */
+export interface CopyStatus {
+  /** RFC 3339, UTC; null until the first reconcile has finished. */
+  lastReconciledAt: string | null;
+  /** A reconcile is running now. */
+  reconciling: boolean;
+  /** When this process started, RFC 3339 UTC: a copy last reconciled before it has not been checked since the start. */
+  startedAt: string;
+  /** The newest difference's id; 0 when there is none. */
+  /** @isLong */
+  latestDifferenceId: number;
+}
+
+/** A reconcile finished. */
+export interface CopyReconciled {
+  /** RFC 3339, UTC */
+  lastReconciledAt: string;
+}
+
+/** What a reconcile found different and corrected. */
+export interface CopyDifference {
+  /** @isLong */
+  id: number;
+  /** RFC 3339, UTC */
+  detectedAt: string;
+  kind: "ship" | "contract" | "agent";
+  /** The ship's symbol, the contract's id or the agent's symbol. */
+  subject: string;
+  /** Sorted: cargo, fuel, nav, mounts, modules, cooldown, accepted, fulfilled, deliver, credits, added, removed. */
+  fields: string[];
+}
+
+/** One action's answer, forwarded so the copy follows without reading the game. Read by the handler, not by tsoa. */
+export interface CopyApplyRequest {
+  method: "POST" | "PATCH";
+  /** The SpaceTraders path of the action, e.g. `/my/ships/SHIP-1/navigate`. */
+  path: string;
+  /** The request body the action was sent with (transfer and deliver need it); null when it had none. */
+  body: Record<string, unknown> | null;
+  /** The `data` member of the game's answer. */
+  data: Record<string, unknown>;
+  /** When the answer was received, RFC 3339: an answer older than what the copy holds is dropped. */
+  receivedAt: string;
+}
+
 // --- the models and the decoder describe the same thing -----------------------
 
 type Wire<T> = T extends bigint ? number : T extends (infer E)[] ? Wire<E>[] : T extends object ? { [K in keyof T]: Wire<T[K]> } : T;

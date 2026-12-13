@@ -124,3 +124,44 @@ export const marketTransactionResponse = struct({ data: marketTransactionResultS
 export const deliveryRequestSchema = struct({ shipSymbol: text, tradeSymbol: text, units: int64 });
 export const purchaseShipRequestSchema = struct({ shipType: text, waypointSymbol: text });
 export const cargoTransactionRequestSchema = struct({ symbol: text, units: int64 });
+
+// --- the pages the reconcile walks, and the parts an action's answer carries (copy/) ---------------------------
+
+/** One page of `GET /my/ships` or `GET /my/contracts`: the list may be null; `meta.total` drives the walk. */
+export const shipsPageSchema = getMyShipsResponse;
+export const contractsPageSchema = getMyContractsResponse;
+
+const navSchema = shipSchema.fields.nav;
+const fuelSchema = shipSchema.fields.fuel;
+const cooldownSchema = shipSchema.fields.cooldown;
+const mountsSchema = shipSchema.fields.mounts;
+const modulesSchema = shipSchema.fields.modules;
+
+/** navigate, and `PATCH nav`: the new nav and the fuel. */
+export const flightPartsSchema = struct({ nav: navSchema, fuel: fuelSchema });
+/** orbit and dock: the new nav. */
+export const navPartsSchema = struct({ nav: navSchema });
+/** refuel: fuel, agent and (newer API versions) cargo. */
+export const refuelPartsSchema = struct({ agent: agentSchema, fuel: fuelSchema, cargo: cargoSchema });
+/** extract, extract with a survey, and survey (which carries no cargo): cargo and cooldown. */
+export const extractionPartsSchema = struct({ cargo: cargoSchema, cooldown: cooldownSchema });
+export const surveyPartsSchema = struct({ cooldown: cooldownSchema });
+/** purchase and sell cargo: the same shape as the write routes' own answers. */
+export const tradePartsSchema = struct({ agent: agentSchema, cargo: cargoSchema });
+/** deliver: the contract and the sender's cargo. */
+export const deliverPartsSchema = struct({ contract: contractSchema, cargo: cargoSchema });
+/** accept and fulfil. */
+export const contractPartsSchema = struct({ agent: agentSchema, contract: contractSchema });
+/** purchase ship. */
+export const shipyardPartsSchema = struct({ agent: agentSchema, ship: shipSchema });
+/** install and remove a mount: the ship's whole mount list after, cargo and agent. */
+export const mountPartsSchema = struct({ agent: agentSchema, mounts: mountsSchema, cargo: cargoSchema });
+/** install and remove a module. */
+export const modulePartsSchema = struct({ agent: agentSchema, modules: modulesSchema, cargo: cargoSchema });
+/** transfer: the sender's cargo; the receiver is told by the request. */
+export const transferPartsSchema = struct({ cargo: cargoSchema });
+/** transfer's request body. */
+export const transferRequestSchema = struct({ shipSymbol: text, tradeSymbol: text, units: int64 });
+
+/** The envelope of `POST /copy/apply`: read first, to know which parts to read the rest as. */
+export const applyEnvelopeSchema = struct({ method: text, path: text, receivedAt: time });

@@ -45,6 +45,38 @@ export const SCHEMA: readonly string[] = [
 		agent_credits   BIGINT NOT NULL,
 		occurred_at     TIMESTAMP NOT NULL
 	)`,
+  // The stored copy of the game (meta#297). Additive: the previous image ignores these tables. `doc` is LONGTEXT
+  // written by stringifyJson and read through the decoder, never a JSON column: MySQL reorders members and mysql2
+  // reads numbers as doubles, and member order and int64 exactness are pinned shapes. `position` keeps the game's list order.
+  `CREATE TABLE IF NOT EXISTS copy_ship (
+		symbol      VARCHAR(64) PRIMARY KEY,
+		position    INT NOT NULL,
+		doc         LONGTEXT NOT NULL,
+		answered_at DATETIME(3) NOT NULL
+	)`,
+  `CREATE TABLE IF NOT EXISTS copy_contract (
+		id          VARCHAR(64) PRIMARY KEY,
+		position    INT NOT NULL,
+		doc         LONGTEXT NOT NULL,
+		answered_at DATETIME(3) NOT NULL
+	)`,
+  `CREATE TABLE IF NOT EXISTS copy_agent (
+		id          TINYINT PRIMARY KEY,
+		symbol      VARCHAR(64) NOT NULL,
+		doc         LONGTEXT NOT NULL,
+		answered_at DATETIME(3) NOT NULL
+	)`,
+  `CREATE TABLE IF NOT EXISTS copy_state (
+		id                 TINYINT PRIMARY KEY,
+		last_reconciled_at DATETIME(3) NULL
+	)`,
+  `CREATE TABLE IF NOT EXISTS copy_difference (
+		id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+		detected_at DATETIME(3) NOT NULL,
+		kind        VARCHAR(16) NOT NULL,
+		subject     VARCHAR(64) NOT NULL,
+		fields      TEXT NOT NULL
+	)`,
 ];
 
 /**

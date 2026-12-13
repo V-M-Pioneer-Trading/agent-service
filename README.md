@@ -240,6 +240,11 @@ they are not part of the resource API's compatibility surface.
 | POST | `/contracts/{contractId}/deliveries` | write | Internal; called by fleet-service after a successful deliver-contract, forwarding its caller's session (meta#71) |
 | GET | `/contracts/{contractId}/deliveries` | public | Oldest first |
 | GET | `/transactions` | public | Newest first; `shipSymbol`, `type`, `limit` filters |
+| GET | `/copy` | read | How the stored copy stands: `{ lastReconciledAt, reconciling, startedAt, latestDifferenceId }` |
+| GET | `/copy/agent`, `/copy/ships`, `/copy/ships/{shipSymbol}`, `/copy/contracts` | read | The stored copy, same shapes as the live reads, never a call to the game; 503 + `Retry-After: 10` before the first reconcile |
+| GET | `/copy/differences?after=<id>` | read | What reconciles found different, id ascending, at most 100 |
+| POST | `/copy/reconcile` | write | Compares the copy with the game and takes the game's value; joins a running one; answers `{ lastReconciledAt }` |
+| POST | `/copy/apply` | write | Internal; fleet-service forwards each action's answer so the copy follows without a read. 204 |
 
 **Tiers:** `ignore` never reads the `Authorization` header and never calls auth-service.
 `public` serves a caller with no header; a presented token is still verified, and a bad one is a
@@ -304,6 +309,23 @@ Both `AUTH_INTROSPECTION_*` variables are required and read before the database 
 missing one crashes the container immediately with a message naming the variable. Everything
 else has a working default. `CLERK_JWT_KEY` / `CLERK_ISSUER` are no longer read.
 
+### The stored copy
+
+Game data is kept on our side and SpaceTraders is called only when required (meta#297). Ships, contracts and the
+agent are stored in MySQL (`src/copy/`), kept current from the answers of actions (`POST /copy/apply`, and this service's own
+accept, fulfil, purchase ship, purchase and sell cargo), and corrected by a **reconcile**: the agent, then ships and
+contracts walked at `?page=k&limit=20`, compared with the copy, the game's value taken, one difference recorded per ship,
+contract or agent that differed. A reconcile costs ceil(ships/20) + ceil(contracts/20) + 1 requests (17 for 60 ships and 250
+contracts); the walk has no page cap and ends itself (ids deduplicated, a page with nothing new, the latest `meta.total`), and
+when it falls short of the total the reconcile fails and writes nothing.
+
+This service never starts a reconcile by itself: no boot reconcile, no timer. automation-service's check loop and the operator's
+button call `POST /copy/reconcile`. The six live read routes are unchanged and still ask the game; the `/copy` reads never do.
+
+**Rollback runbook.** The copy tables are inert for the previous image. After reverting this PR and before rolling forward
+again, empty all five (`TRUNCATE TABLE copy_ship, copy_contract, copy_agent, copy_state, copy_difference`, one statement each),
+so that the first reconcile is a first load (no flood of differences) and no stale ship is served.
+
 ### Tunable values
 
 These are constants in the source rather than environment variables, because none of them has
@@ -315,6 +337,10 @@ ever needed to differ between environments.
 | redirects | 10 | `src/gateway/client.ts` | Hops followed by hand, then a 504 |
 | contracts page size | 20 | `src/gateway/client.ts` | Contracts asked per page when following `GET /my/contracts` (the game's maximum) |
 | contracts page cap | 50 | `src/gateway/client.ts` | Pages read after the bare one (1000 contracts), then a 502; an upstream that ignores `page` or over-reports its total cannot spend the rate budget without end |
+| reconcile page size | 20 | `src/copy/reconcile.ts` | Ships and contracts asked per page by a reconcile (the game's maximum); no page cap |
+| copy retry hint | 10s | `src/copy/read.ts` | `Retry-After` of a copy read before the first reconcile |
+| differences page | 100 | `src/copy/index.ts` | Most differences one `GET /copy/differences` holds |
+| difference retention | 30 days | `src/copy/reconcile.ts` | How long a recorded difference is kept |
 | request body | 1 MiB | `src/http/body.ts` | An inbound request body |
 | introspection timeout | 1s | clerk-client | One call to auth-service, body read included. Fixed by the fixture's contract |
 | introspection answer | 64 KiB | clerk-client | auth-service's answer; anything larger is a `503` |
@@ -327,7 +353,7 @@ ever needed to differ between environments.
 
 ## Storage
 
-Three tables, created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
+Three history tables and five copy tables, created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
 `information_schema` before widening a column or adding an index, so a boot against an
 up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
 
@@ -336,6 +362,9 @@ up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
 | `contracts` | accept / fulfill contract | nothing yet — kept for later reporting |
 | `contract_deliveries` | `POST .../deliveries` (fleet-service) | `GET .../deliveries` |
 | `transactions` | ship purchase, cargo purchase, cargo sell | `GET /transactions` |
+| `copy_ship`, `copy_contract` | `apply`, reconcile | `GET /copy/ships`, `/copy/contracts` (one row per ship or contract: `doc` is the object as written by `stringifyJson`, `position` the game's order) |
+| `copy_agent`, `copy_state` | `apply`, reconcile | `/copy/agent`, `GET /copy` (one row each) |
+| `copy_difference` | reconcile | `GET /copy/differences` |
 
 Money columns are `BIGINT`. A late-game agent's credit balance passes `INT`'s ceiling of
 2,147,483,647, at which point MySQL in strict mode rejects the insert and in non-strict mode

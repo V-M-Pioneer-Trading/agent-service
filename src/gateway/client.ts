@@ -34,12 +34,14 @@ import {
   acceptContractResponse,
   fulfillContractResponse,
   getMyAgentResponse,
+  contractsPageSchema,
   getMyContractResponse,
   getMyContractsResponse,
   getMyShipResponse,
   getMyShipsResponse,
   marketTransactionResponse,
   purchaseShipResponse,
+  shipsPageSchema,
   type Agent,
   type Contract,
   type ContractAndAgent,
@@ -57,6 +59,9 @@ const CONTRACTS_PAGE_SIZE = 20;
 /** The most pages `getMyContracts` reads after the bare one (1000 contracts): an upstream that ignores `page` or over-reports its total cannot spend the rate budget without end. */
 const MAX_CONTRACT_PAGES = 50;
 const FOLLOWED = new Set([301, 302, 303, 307, 308]);
+
+export type ShipsPage = Decoded<typeof shipsPageSchema>;
+export type ContractsPage = Decoded<typeof contractsPageSchema>;
 
 /** Who is asking: their Authorization header, and a signal that fires when they hang up (Go's request context). */
 export interface Caller {
@@ -118,6 +123,19 @@ export class GatewayClient {
       total = next.meta.total;
     }
     return all;
+  }
+
+  /**
+   * One page of ships, for the reconcile's walk (copy/reconcile.ts) and nothing else: no page cap lives here, the walk
+   * ends itself (dedupe by id, a page with nothing new, the total).
+   */
+  async getMyShipsPage(caller: Caller, page: number, limit: number): Promise<ShipsPage> {
+    return (await this.request("GET", `/my/ships?page=${String(page)}&limit=${String(limit)}`, caller, shipsPageSchema));
+  }
+
+  /** One page of contracts, like `getMyShipsPage`. */
+  async getMyContractsPage(caller: Caller, page: number, limit: number): Promise<ContractsPage> {
+    return (await this.request("GET", `/my/contracts?page=${String(page)}&limit=${String(limit)}`, caller, contractsPageSchema));
   }
 
   async getMyContract(caller: Caller, id: Uint8Array): Promise<Contract> {

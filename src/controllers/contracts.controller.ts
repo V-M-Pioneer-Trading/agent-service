@@ -1,6 +1,6 @@
 import { Body, Controller, Path, Post, Request, Response, Route, Tags } from "@tsoa/runtime";
 import type { Request as ExpressRequest } from "express";
-import { symbolColumn, persistContract } from "../persistence";
+import { symbolColumn, persistContract, utf8 } from "../persistence";
 import { decodeBody } from "../http/body";
 import { TextAnswer } from "../http/json";
 import { segmentFromEnd } from "../http/muxCompat";
@@ -10,7 +10,7 @@ import type { Delivery as StoredDelivery } from "../db/history";
 import type { Caller, GatewayClient } from "../gateway/client";
 import type { ContractAndAgent as Decoded } from "../gateway/schema";
 import type { ContractAndAgent, Delivery, DeliveryRequest } from "./models";
-import { answer, callerOf, errorLogOf, gatewayOf, historyOf } from "./support";
+import { answer, callerOf, copyOf, errorLogOf, gatewayOf, historyOf } from "./support";
 
 /**
  * The contract writes. Each needs a session carrying `fleet:control` (routePolicy in auth.ts; the
@@ -34,7 +34,7 @@ export class ContractsController extends Controller {
   @Response<string>(504, "st-gateway did not answer")
   @Post("contracts/{contractId}/accept")
   public async acceptContract(@Path() contractId: string, @Request() req: ExpressRequest): Promise<ContractAndAgent> {
-    return await this.contractStateChange(req, (gateway, caller, id) => gateway.acceptContract(caller, id));
+    return await this.contractStateChange(req, "accept", (gateway, caller, id) => gateway.acceptContract(caller, id));
   }
 
   /**
@@ -46,17 +46,23 @@ export class ContractsController extends Controller {
   @Response<string>(504, "st-gateway did not answer")
   @Post("contracts/{contractId}/fulfill")
   public async fulfillContract(@Path() contractId: string, @Request() req: ExpressRequest): Promise<ContractAndAgent> {
-    return await this.contractStateChange(req, (gateway, caller, id) => gateway.fulfillContract(caller, id));
+    return await this.contractStateChange(req, "fulfill", (gateway, caller, id) => gateway.fulfillContract(caller, id));
   }
 
   /** Accept and fulfill: same inputs (none, no body is read), same answer, same persistence step. */
   private async contractStateChange(
     req: ExpressRequest,
+    action: "accept" | "fulfill",
     call: (gateway: GatewayClient, caller: Caller, id: Uint8Array) => Promise<Decoded>,
   ): Promise<ContractAndAgent> {
     // The id is the second to last segment of the decoded path, as bytes.
-    const result = await call(gatewayOf(req), callerOf(req), segmentFromEnd(req, 1));
+    const id = segmentFromEnd(req, 1);
+    const result = await call(gatewayOf(req), callerOf(req), id);
+    const receivedAt = new Date();
     await persistContract(historyOf(req), result.contract, errorLogOf(req));
+    // The stored copy follows the answer (meta#297); a contract id that is not UTF-8 is not one the copy can hold.
+    const name = utf8(id);
+    if (name !== null) await copyOf(req).apply({ method: "POST", path: `/my/contracts/${encodeURIComponent(name)}/${action}`, body: null, data: result, receivedAt });
     return await answer<ContractAndAgent>(req, result);
   }
 
