@@ -94,7 +94,7 @@ export class CopyController extends Controller {
   @Tags("copy")
   @Response<string>(503, "no copy yet: Retry-After says when to ask again")
   @Get("copy/agent")
-  public async getAgent(@Request() req: ExpressRequest): Promise<Agent> {
+  public async getCopyAgent(@Request() req: ExpressRequest): Promise<Agent> {
     return await answer<Agent>(req, await copyOf(req).read.agent());
   }
 
@@ -102,7 +102,7 @@ export class CopyController extends Controller {
   @Tags("copy")
   @Response<string>(503, "no copy yet: Retry-After says when to ask again")
   @Get("copy/ships")
-  public async getShips(@Request() req: ExpressRequest): Promise<Ship[]> {
+  public async getCopyShips(@Request() req: ExpressRequest): Promise<Ship[]> {
     const copy = copyOf(req);
     return await answer<Ship[]>(req, await copy.read.ships(copy.now()));
   }
@@ -115,7 +115,7 @@ export class CopyController extends Controller {
   @Response<string>(404, "ship not found")
   @Response<string>(503, "no copy yet: Retry-After says when to ask again")
   @Get("copy/ships/{shipSymbol}")
-  public async getShip(@Path() shipSymbol: string, @Request() req: ExpressRequest): Promise<Ship> {
+  public async getCopyShip(@Path() shipSymbol: string, @Request() req: ExpressRequest): Promise<Ship> {
     const symbol = utf8(lastSegmentOf(req));
     const copy = copyOf(req);
     const ship = symbol === null ? null : await copy.read.ship(symbol, copy.now());
@@ -127,7 +127,7 @@ export class CopyController extends Controller {
   @Tags("copy")
   @Response<string>(503, "no copy yet: Retry-After says when to ask again")
   @Get("copy/contracts")
-  public async getContracts(@Request() req: ExpressRequest): Promise<Contract[]> {
+  public async getCopyContracts(@Request() req: ExpressRequest): Promise<Contract[]> {
     return await answer<Contract[]>(req, await copyOf(req).read.contracts());
   }
 }

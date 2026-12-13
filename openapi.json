@@ -2040,7 +2040,7 @@
     },
     "/api/agent/v1/copy/agent": {
       "get": {
-        "operationId": "GetAgent",
+        "operationId": "GetCopyAgent",
         "responses": {
           "200": {
             "description": "Ok",
@@ -2083,7 +2083,7 @@
     },
     "/api/agent/v1/copy/ships": {
       "get": {
-        "operationId": "GetShips",
+        "operationId": "GetCopyShips",
         "responses": {
           "200": {
             "description": "Ok",
@@ -2129,7 +2129,7 @@
     },
     "/api/agent/v1/copy/ships/{shipSymbol}": {
       "get": {
-        "operationId": "GetShip",
+        "operationId": "GetCopyShip",
         "responses": {
           "200": {
             "description": "Ok",
@@ -2192,7 +2192,7 @@
     },
     "/api/agent/v1/copy/contracts": {
       "get": {
-        "operationId": "GetContracts",
+        "operationId": "GetCopyContracts",
         "responses": {
           "200": {
             "description": "Ok",
