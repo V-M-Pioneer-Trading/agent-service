@@ -77,6 +77,15 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   `GET /my/contracts` first, then `?page=k&limit=20` from k=1 while its `meta.total` exceeds what was collected (the latest page's total counts), ending early at a page with no data or no `meta`. Still short after 50 pages (`MAX_CONTRACT_PAGES`) is a 502, never a partial list. The bare
   request stays bare because `contract/` and `reads.test.ts` key on the exact target. A failing page is the whole answer;
   `CallerGone` stops the walk. `getMyShips` is not paged (meta#241).
+* **The stored copy** (`src/copy/`, meta#297): game data kept on our side, read through `GET /copy/...` (never a call to the game),
+  kept current by `apply` (one path table, `ACTIONS`, for every action family; `POST /copy/apply` for fleet-service's answers, and the
+  accept, fulfil, purchase ship and trade routes call it in process after the history write, never failing the action) and corrected by
+  `reconcile` (single flight; walk at `limit=20` with no page cap, ended by dedupe, a page with nothing new and the total; one transaction, on
+  one in-process mutex shared with `apply`). Rows are `doc` LONGTEXT written by `stringifyJson` and read through the decoder, never a JSON
+  column. **This service never starts a reconcile by itself** (no boot call, no timer): the contract harness fails on unscripted gateway
+  calls, and the trigger lives in automation-service. The six live reads are unchanged. Differences follow spec gate item 5 (`copy/reconcile.ts`
+  `shipFields`, `contractFields`); time-moved values are worked out at read (`copy/read.ts` `shipAt`). The tables are additive; before rolling
+  forward after a rollback, truncate all five (README).
 * **Controllers** write their answers themselves (`controllers/support.ts`): tsoa would 204 a null list and
   cannot print a bigint. `controllers/models.ts` is the spec's view of the same shapes, and a type
   assertion there fails the build if it drifts from the decoder. Path symbols are read from
@@ -133,6 +142,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/controllers/*.controller.ts` | The routes, tsoa-annotated; they shape requests and responses | `gateway`, `db`, `persistence` |
 | `src/controllers/support.ts`, `models.ts` | Answer writers, path-symbol helpers; the spec's view of the shapes | `http`, `gateway` |
 | `src/handControl.ts` | The autopilot gate: `requireHandControl(req, ship)`, `createFetchVerdict`, the 409/503 refusal (answered as JSON by the app error handler). Called by every route that acts on one ship, after body validation and before the gateway | `clerk-client` (`kindOf`), `http/muxCompat` |
+| `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the five `copy_*` tables), `mutex.ts` | `gateway`, `db` |
 | `src/gateway/` | The only outbound HTTP to st-gateway: `client.ts`, `decode.ts`, `schema.ts`, `json.ts`, `location.ts`, `errors.ts` | stdlib |
 | `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `history.ts` (rows), `time.ts` | `mysql2` |
 | `src/persistence.ts` | Best-effort history writes after the game confirms | `db` |
@@ -145,7 +155,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 ### Dependency rules
 
 * `db`, `gateway` and `http` never import `controllers`. `db` and `gateway` never import each other; they are
-  joined only in controllers and `persistence.ts`.
+  joined only in controllers, `persistence.ts` and `copy/`.
 * Only `gateway/client.ts`, `handControl.ts` and clerk-client make outbound HTTP calls. `handControl.ts` is the autopilot gate (meta#191): one loopback GET to automation-service per operator hand trade, never carrying the caller's Authorization; it is the single exception, so do not copy it. A new upstream call to st-gateway is a method on
   `GatewayClient`, not a `fetch` in a handler.
 * Only `db` writes SQL. Handlers call named functions, never build queries.
@@ -216,7 +226,8 @@ Changing any of these breaks a known consumer.
 | `POST /contracts/{id}/deliveries` request body | fleet-service | `{shipSymbol, tradeSymbol, units}`; needs `fleet:control` since meta#71 |
 | `AUTH_INTROSPECTION_URL`, `AUTH_INTROSPECTION_SECRET`, `X-Introspection-Secret` | infrastructure `agent-service/main.tf`, meta compose, auth-service | Names fixed by `meta/fixtures/introspection.json` |
 | The five auth sentences and their statuses | command-interface, automation-service's classifier | clerk-client's messages |
-| The MySQL schema | the previous (Go) image, for a rollback | See invariant 7 |
+| The MySQL schema | the previous (Go) image, for a rollback | See invariant 7; the `copy_*` tables are additive and inert for it |
+| `/api/agent/v1/copy/*` routes | automation-service (check loop, anomalies, reads), fleet-service (`/copy/apply`, cooldown, cargo), command-interface | Shapes of `Agent`, `Ship`, `Contract` as the live reads; a difference's `fields` names are fixed |
 
 ## Domain and upstream facts
 
@@ -244,7 +255,8 @@ Changing any of these breaks a known consumer.
 | Gateway client and decoding | `client.test.ts`, `decode.test.ts`, `json.test.ts`, `gatewayErrors.test.ts` | stub HTTP server; the pinned fixture |
 | Config, DB, persistence | `config.test.ts`, `db.test.ts`, `sql.test.ts`, `persistence.test.ts` | `FakeSql` |
 | Connections | `connections.test.ts` | real sockets |
-| Real MySQL | `mysql.integration.test.ts` | runs when `TEST_MYSQL_HOST` is set |
+| Real MySQL | `mysql.integration.test.ts`, `copy.integration.test.ts` | run when `TEST_MYSQL_HOST` is set (`TEST_MYSQL_PORT` too) |
+| The stored copy | `copy.test.ts` (memory store), `copy.integration.test.ts` (MySQL): the same scenarios, `testSupport/copyScenarios.ts` | supertest, `testSupport/fakeGame.ts` (a counting fake st-gateway), a fake clock |
 | Tooling | `dependencies.test.ts`, `runContract.test.ts` | the dependency checker and the contract judge, pure |
 | Black box | `contract/`, via `scripts/run-contract.cjs` | the built image or process, MySQL, stubs it plays itself |
 

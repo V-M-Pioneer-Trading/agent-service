@@ -36,6 +36,11 @@ export class FakeSql implements Sql {
     return typeof entry.answer === "function" ? entry.answer(call) : entry.answer;
   }
 
+  /** No isolation to fake: the function runs on this recorder. */
+  async transaction<T>(fn: (tx: Sql) => Promise<T>): Promise<T> {
+    return await fn(this);
+  }
+
   async ping(): Promise<void> {
     this.pings++;
     if (this.failPings > 0) {

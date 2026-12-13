@@ -7,7 +7,9 @@ import {
 } from "@v-m-pioneer-trading/clerk-client";
 import http from "node:http";
 import express, { type ErrorRequestHandler, type Request, type Response } from "express";
-import { ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL } from "./controllers/support";
+import { COPY_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL } from "./controllers/support";
+import { Copy } from "./copy";
+import { SqlCopyStore } from "./copy/store";
 import { HistoryStore } from "./db/history";
 import { setUpDatabase } from "./db/setup";
 import { CallerGone, GatewayClient } from "./gateway/client";
@@ -96,6 +98,8 @@ export interface AppDeps {
   readonly gateway: GatewayClient;
   /** The history tables: what the writes record and the public reads serve. */
   readonly history: HistoryStore;
+  /** The stored copy of the game (meta#297). */
+  readonly copy: Copy;
   /** Where the autopilot gate gets its verdict (handControl.ts); automation-service on its default address if not given. */
   readonly verdictSource?: VerdictSource;
   /** Where a failed best-effort write is logged; the console's error stream if not given. */
@@ -128,6 +132,7 @@ export function createApp(deps: AppDeps) {
   const app = secured(express());
   app.locals[GATEWAY_LOCAL] = deps.gateway;
   app.locals[HISTORY_LOCAL] = deps.history;
+  app.locals[COPY_LOCAL] = deps.copy;
   app.locals[HAND_CONTROL_LOCAL] = deps.verdictSource ?? createFetchVerdict(DEFAULT_AUTOMATION_URL);
   app.locals[ERROR_LOG_LOCAL] = deps.errorLog ?? ((line: string) => { console.error(line); });
   app.disable("x-powered-by");
@@ -177,6 +182,7 @@ export function createApp(deps: AppDeps) {
       return;
     }
     if (err instanceof TextAnswer) {
+      for (const [name, value] of Object.entries(err.headers)) res.setHeader(name, value);
       sendText(res, err.status, err.message);
       return;
     }
@@ -215,10 +221,12 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
 
   let app: ReturnType<typeof createApp>;
   try {
+    const gateway = new GatewayClient(config.gatewayProxyUrl);
     app = createApp({
       corsAllowedOrigin: config.corsAllowedOrigin,
       auth: createExpressAuth(config.introspection),
-      gateway: new GatewayClient(config.gatewayProxyUrl),
+      gateway,
+      copy: new Copy({ store: new SqlCopyStore(sql), gateway }),
       verdictSource: createFetchVerdict(config.automationServiceUrl),
       history: new HistoryStore(sql),
       log: (line) => { console.log(line); },

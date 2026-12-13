@@ -8,13 +8,20 @@ import { FakeSql } from "../testSupport/fakeSql";
 const flat = (s: string): string => s.replace(/\s+/g, " ").trim();
 
 describe("the schema", () => {
-  it("has the three tables, with money in BIGINT and the key columns Go has", () => {
-    expect(SCHEMA).toHaveLength(3);
+  it("has the three history tables, with money in BIGINT and the key columns Go has", () => {
+    expect(SCHEMA).toHaveLength(8);
     const all = SCHEMA.map(flat).join("\n");
     expect(all).toContain("CREATE TABLE IF NOT EXISTS contracts ( id VARCHAR(64) PRIMARY KEY");
     expect(all).toContain("total_price BIGINT NOT NULL, agent_credits BIGINT NOT NULL, occurred_at TIMESTAMP NOT NULL");
     expect(all).toContain("units INT NOT NULL, delivered_at TIMESTAMP NOT NULL");
     expect(all).toContain("raw_json JSON NOT NULL");
+  });
+
+  it("adds the five copy tables for meta#297, every one IF NOT EXISTS, none a JSON column (a rollback ignores them)", () => {
+    const copy = SCHEMA.map(flat).filter((s) => s.includes("copy_"));
+    expect(copy.map((s) => /EXISTS (\w+)/.exec(s)?.[1])).toEqual(["copy_ship", "copy_contract", "copy_agent", "copy_state", "copy_difference"]);
+    expect(copy.join("\n")).not.toMatch(/JSON/);
+    expect(copy.join("\n")).toContain("doc LONGTEXT NOT NULL, answered_at DATETIME(3) NOT NULL");
   });
 });
 
@@ -42,11 +49,11 @@ describe("migrate", () => {
       flat(INDEX_EXISTS_SQL),
       "CREATE INDEX idx_transactions_ship ON transactions (ship_symbol, occurred_at)",
     ]);
-    expect(sql.calls.slice(3, 5).map((c) => c.params)).toEqual([
+    expect(sql.calls.slice(8, 10).map((c) => c.params)).toEqual([
       ["transactions", "total_price"],
       ["transactions", "agent_credits"],
     ]);
-    expect(sql.calls[5]?.params).toEqual(["contract_deliveries", "idx_deliveries_contract"]);
+    expect(sql.calls[10]?.params).toEqual(["contract_deliveries", "idx_deliveries_contract"]);
   });
 
   it("a database an earlier version made (INT money): both columns are widened, and before any index is built", async () => {

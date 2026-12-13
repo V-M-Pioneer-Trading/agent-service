@@ -1,0 +1,296 @@
+/**
+ * @file Keeping the copy current from what we do (meta#297): every action's answer carries the changed parts of the ship,
+ * the cargo, the agent or the contract, and `apply` writes them into the copy without a read of the game.
+ *
+ * One path table (`ACTIONS`) holds every action family: which path, which answer parts, and what each part changes. An answer older
+ * than the row it would change is dropped (`answeredAt`), a part for a ship or contract the copy does not have is ignored unless it
+ * is the whole object (a purchased ship, an accepted contract), and nothing here ever fails the action's caller: errors are logged,
+ * like the history writes (persistence.ts).
+ */
+
+import { decode, type Decoded, type Schema } from "../gateway/decode";
+import { stringifyJson } from "../gateway/json";
+import {
+  contractPartsSchema,
+  deliverPartsSchema,
+  deliveryRequestSchema,
+  extractionPartsSchema,
+  flightPartsSchema,
+  modulePartsSchema,
+  mountPartsSchema,
+  navPartsSchema,
+  refuelPartsSchema,
+  shipSchema,
+  shipyardPartsSchema,
+  surveyPartsSchema,
+  tradePartsSchema,
+  transferPartsSchema,
+  transferRequestSchema,
+  type Agent,
+  type Contract,
+  type Ship,
+} from "../gateway/schema";
+import type { Mutex } from "./mutex";
+import type { CopyStore, Kind } from "./store";
+
+type Cargo = Ship["cargo"];
+
+/** The members of a ship an action's answer replaces. */
+type ShipPatch = Partial<Pick<Ship, "nav" | "fuel" | "cargo" | "cooldown" | "mounts" | "modules">>;
+
+/** What one answer changes. */
+export interface Parts {
+  agent?: Agent;
+  /** `whole` replaces the ship (purchase ship) and may insert it; `patch` changes members of a ship the copy has. */
+  ship?: { symbol: string; patch: ShipPatch; whole?: Ship };
+  /** A whole contract: accept, fulfil and deliver all answer with it. */
+  contract?: Contract;
+  /** The receiver of a transfer gains `units` of `trade`. */
+  transfer?: { to: string; trade: string; units: bigint };
+}
+
+export interface Action {
+  readonly method: "POST" | "PATCH";
+  /** On the path without its query; group 1 is the ship symbol or the contract id, percent-encoded. */
+  readonly pattern: RegExp;
+  /** The answer's `data`, and (for deliver and transfer) the request body, as the parts need them. */
+  readonly data: Schema;
+  readonly body?: Schema;
+  readonly parts: (key: string, data: unknown, body: unknown) => Parts | null;
+}
+
+// A part counts as there when it is not the decoder's zero value for a missing member.
+const hasAgent = (a: Agent): boolean => a.symbol !== "";
+const hasNav = (n: Ship["nav"]): boolean => n.waypointSymbol !== "";
+const hasFuel = (f: Ship["fuel"]): boolean => f.capacity !== 0n;
+const hasCargo = (c: Cargo): boolean => c.capacity !== 0n || c.inventory !== null;
+const hasCooldown = (c: Ship["cooldown"]): boolean => c.shipSymbol !== "";
+
+function shipPatch(p: { nav?: Ship["nav"]; fuel?: Ship["fuel"]; cargo?: Cargo; cooldown?: Ship["cooldown"]; mounts?: Ship["mounts"]; modules?: Ship["modules"] }): ShipPatch {
+  const out: ShipPatch = {};
+  if (p.nav !== undefined && hasNav(p.nav)) out.nav = p.nav;
+  if (p.fuel !== undefined && hasFuel(p.fuel)) out.fuel = p.fuel;
+  if (p.cargo !== undefined && hasCargo(p.cargo)) out.cargo = p.cargo;
+  if (p.cooldown !== undefined && hasCooldown(p.cooldown)) out.cooldown = p.cooldown;
+  if (p.mounts !== undefined && p.mounts !== null) out.mounts = p.mounts;
+  if (p.modules !== undefined && p.modules !== null) out.modules = p.modules;
+  return out;
+}
+
+/**
+ * The ship a path names, and what its answer changes. `claimed` are the ship symbols the answer itself carries (the cooldown's, the
+ * transaction's): one that is not the path's is an answer that does not belong to this path, and writes nothing.
+ */
+function shipParts(symbol: string, patch: ShipPatch, agent?: Agent, ...claimed: string[]): Parts | null {
+  if (claimed.some((c) => c !== "" && c !== symbol)) return null;
+  const parts: Parts = { ship: { symbol, patch } };
+  if (agent !== undefined && hasAgent(agent)) parts.agent = agent;
+  return Object.keys(patch).length === 0 && parts.agent === undefined ? null : parts;
+}
+
+/** Builds a table entry; the one cast erases the schema's type for the table. */
+function action<D extends Schema, B extends Schema | undefined = undefined>(
+  method: Action["method"],
+  pattern: RegExp,
+  data: D,
+  parts: (key: string, data: Decoded<D>, body: B extends Schema ? Decoded<B> : null) => Parts | null,
+  body?: B,
+): Action {
+  return { method, pattern, data, ...(body === undefined ? {} : { body }), parts: parts as Action["parts"] };
+}
+
+const ship = (rest: string): RegExp => new RegExp(`^/my/ships/([^/]+)/${rest}$`);
+const contract = (rest: string): RegExp => new RegExp(`^/my/contracts/([^/]+)/${rest}$`);
+
+export const ACTIONS: readonly Action[] = [
+  // flight: nav and fuel
+  action("POST", ship("navigate"), flightPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
+  action("PATCH", ship("nav"), flightPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
+  action("POST", ship("orbit"), navPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
+  action("POST", ship("dock"), navPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
+  // refuel: fuel, agent, cargo
+  action("POST", ship("refuel"), refuelPartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
+  // extraction: cargo and cooldown; a survey only the cooldown
+  action("POST", ship("extract"), extractionPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
+  action("POST", ship("extract/survey"), extractionPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
+  action("POST", ship("survey"), surveyPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
+  // trade: cargo and agent
+  action("POST", ship("purchase"), tradePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
+  action("POST", ship("sell"), tradePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
+  // contracts: accept and fulfil answer the contract and the agent; deliver the contract and the cargo of the ship in the request
+  action("POST", contract("accept"), contractPartsSchema, (key, d) => contractParts(key, d.contract, d.agent)),
+  action("POST", contract("fulfill"), contractPartsSchema, (key, d) => contractParts(key, d.contract, d.agent)),
+  action(
+    "POST",
+    contract("deliver"),
+    deliverPartsSchema,
+    (key, d, body) => {
+      const parts = contractParts(key, d.contract);
+      if (parts !== null && body.shipSymbol !== "" && hasCargo(d.cargo)) parts.ship = { symbol: body.shipSymbol, patch: { cargo: d.cargo } };
+      return parts;
+    },
+    deliveryRequestSchema,
+  ),
+  // shipyard: the new ship and the agent
+  action("POST", /^\/my\/ships()$/, shipyardPartsSchema, (_key, d) => {
+    if (d.ship.symbol === "") return null;
+    const parts: Parts = { ship: { symbol: d.ship.symbol, patch: {}, whole: d.ship } };
+    if (hasAgent(d.agent)) parts.agent = d.agent;
+    return parts;
+  }),
+  // outfitting: the mount or module list, cargo, agent
+  action("POST", ship("mounts/install"), mountPartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
+  action("POST", ship("mounts/remove"), mountPartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
+  action("POST", ship("modules/install"), modulePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
+  action("POST", ship("modules/remove"), modulePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
+  // transfer: the sender's cargo from the answer; the receiver gains what the request says
+  action(
+    "POST",
+    ship("transfer"),
+    transferPartsSchema,
+    (key, d, body) => {
+      const parts = shipParts(key, shipPatch(d));
+      if (parts !== null && body.shipSymbol !== "" && body.tradeSymbol !== "" && body.units > 0n) parts.transfer = { to: body.shipSymbol, trade: body.tradeSymbol, units: body.units };
+      return parts;
+    },
+    transferRequestSchema,
+  ),
+];
+
+/** The contract a path names: an answer for another contract than the path's writes nothing. */
+function contractParts(id: string, c: Contract, agent?: Agent): Parts | null {
+  if (c.id === "" || c.id !== id) return null;
+  const parts: Parts = { contract: c };
+  if (agent !== undefined && hasAgent(agent)) parts.agent = agent;
+  return parts;
+}
+
+/** The table entry for a request, and the key its path names. `null`: no action family of ours. */
+export function findAction(method: string, path: string): { action: Action; key: string } | null {
+  const bare = path.split("?", 1)[0] ?? "";
+  for (const a of ACTIONS) {
+    if (a.method !== method) continue;
+    const m = a.pattern.exec(bare);
+    if (m === null) continue;
+    try {
+      return { action: a, key: decodeURIComponent(m[1] ?? "") };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export interface ApplyInput {
+  readonly method: string;
+  readonly path: string;
+  /** The request's body as `action.body` decodes it, when the family has one. */
+  readonly body: unknown;
+  /** The answer's `data`, decoded like `action.data` (a bigger object does no harm: only the parts are read). */
+  readonly data: unknown;
+  readonly receivedAt: Date;
+}
+
+const stringify = (value: unknown): string => stringifyJson(value);
+const parse = <S extends Schema>(schema: S, doc: string): Decoded<S> => decode(schema, Buffer.from(doc, "utf8"));
+
+/** How often the "no action family of ours" line may be logged. */
+const IGNORED_LOG_EVERY_MS = 60_000;
+
+export class Applier {
+  private readonly store: CopyStore;
+  private readonly mutex: Mutex;
+  private readonly clock: () => number;
+  private readonly log: (line: string) => void;
+  private ignoredLoggedAt = Number.NEGATIVE_INFINITY;
+
+  constructor(store: CopyStore, mutex: Mutex, clock: () => number, log: (line: string) => void) {
+    this.store = store;
+    this.mutex = mutex;
+    this.clock = clock;
+    this.log = log;
+  }
+
+  /** Never throws: the action has happened in the game, the copy is corrected by the next reconcile at worst. */
+  async apply(input: ApplyInput): Promise<void> {
+    try {
+      const found = findAction(input.method, input.path);
+      if (found === null) {
+        // A caller with fleet:control could flood the log with paths of no family: one line a minute.
+        const now = this.clock();
+        if (now - this.ignoredLoggedAt >= IGNORED_LOG_EVERY_MS) {
+          this.ignoredLoggedAt = now;
+          this.log(`copy: ignoring ${input.method} ${input.path}: not an action family of ours`);
+        }
+        return;
+      }
+      const parts = found.action.parts(found.key, input.data, input.body);
+      if (parts === null) {
+        this.log(`copy: ignoring ${input.method} ${input.path}: the answer holds nothing to keep, or belongs to another ship or contract than its path names`);
+        return;
+      }
+      // A clock that runs ahead of ours must not make the row refuse every later answer.
+      const at = Math.min(input.receivedAt.getTime(), this.clock());
+      await this.mutex.run(() => this.store.transaction((tx) => write(tx, parts, at)));
+    } catch (err) {
+      this.log(`copy: failed to apply ${input.method} ${input.path}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}
+
+/** Where a new row goes: after the last. */
+async function nextPosition(tx: CopyStore, kind: Kind): Promise<number> {
+  const rows = await tx.rows(kind);
+  return rows.reduce((max, r) => Math.max(max, r.position), -1) + 1;
+}
+
+async function write(tx: CopyStore, parts: Parts, at: number): Promise<void> {
+  // Nothing is applied to a copy that is not loaded: the first reconcile is the first load.
+  const agent = await tx.agent();
+  if (agent === null) return;
+
+  if (parts.agent?.symbol === agent.symbol && agent.answeredAt <= at) {
+    await tx.putAgent({ symbol: agent.symbol, doc: stringify(parts.agent), answeredAt: at });
+  }
+
+  // The sender's cargo as it was, for the name and description of a line the receiver does not have yet.
+  let senderBefore: Cargo | null = null;
+  if (parts.transfer !== undefined && parts.ship !== undefined) {
+    const row = await tx.row("ship", parts.ship.symbol);
+    if (row !== null) senderBefore = parse(shipSchema, row.doc).cargo;
+  }
+
+  if (parts.ship !== undefined) {
+    const { symbol, patch, whole } = parts.ship;
+    const row = await tx.row("ship", symbol);
+    if (row === null) {
+      if (whole !== undefined) await tx.put("ship", { key: symbol, position: await nextPosition(tx, "ship"), doc: stringify(whole), answeredAt: at });
+    } else if (row.answeredAt <= at) {
+      const next = whole ?? { ...parse(shipSchema, row.doc), ...patch };
+      await tx.put("ship", { key: symbol, position: row.position, doc: stringify(next), answeredAt: at });
+    }
+  }
+
+  if (parts.transfer !== undefined) {
+    const { to, trade, units } = parts.transfer;
+    const row = await tx.row("ship", to);
+    if (row !== null && row.answeredAt <= at) {
+      const receiver = parse(shipSchema, row.doc);
+      const line = senderBefore?.inventory?.find((l) => l.symbol === trade);
+      const inventory = [...(receiver.cargo.inventory ?? [])];
+      const index = inventory.findIndex((l) => l.symbol === trade);
+      const existing = inventory[index];
+      if (existing !== undefined) inventory[index] = { ...existing, units: existing.units + units };
+      else inventory.push({ symbol: trade, name: line?.name ?? "", description: line?.description ?? "", units });
+      const cargo = { ...receiver.cargo, units: receiver.cargo.units + units, inventory };
+      await tx.put("ship", { key: to, position: row.position, doc: stringify({ ...receiver, cargo }), answeredAt: at });
+    }
+  }
+
+  if (parts.contract !== undefined) {
+    const { id } = parts.contract;
+    const row = await tx.row("contract", id);
+    if (row === null) await tx.put("contract", { key: id, position: await nextPosition(tx, "contract"), doc: stringify(parts.contract), answeredAt: at });
+    else if (row.answeredAt <= at) await tx.put("contract", { key: id, position: row.position, doc: stringify(parts.contract), answeredAt: at });
+  }
+}

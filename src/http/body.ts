@@ -79,7 +79,11 @@ export function readBody(req: IncomingMessage, limit: number = MAX_BODY_BYTES): 
  * explanation is not pinned, its presence is. A value cut short by the cap is "too large".
  */
 export async function decodeBody<S extends Schema>(req: IncomingMessage, schema: S): Promise<Decoded<S>> {
-  const { bytes, exceeded } = await readBody(req);
+  return decodeRead(await readBody(req), schema);
+}
+
+/** decodeBody for a body already read (a handler that binds the same bytes twice, the second time knowing more). */
+export function decodeRead<S extends Schema>({ bytes, exceeded }: BodyRead, schema: S): Decoded<S> {
   try {
     return decodeFirstValue(schema, bytes);
   } catch (err) {

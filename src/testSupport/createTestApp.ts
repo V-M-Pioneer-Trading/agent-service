@@ -4,11 +4,13 @@
  */
 
 import { createExpressAuth, type CenterAnswer, type Introspector } from "@v-m-pioneer-trading/clerk-client";
+import { Copy } from "../copy";
 import { HistoryStore } from "../db/history";
 import type { Sql } from "../db/sql";
 import { GatewayClient } from "../gateway/client";
 import type { Verdict } from "../handControl";
 import { createApp, type AppDeps } from "../server";
+import { MemoryCopyStore } from "./memoryCopyStore";
 
 export const TEST_ORIGIN = "https://contract.example.test";
 
@@ -24,9 +26,15 @@ export const noHistory = new HistoryStore({
   execute: async () => {
     throw new Error("the test app has no database");
   },
+  transaction: async () => {
+    throw new Error("the test app has no database");
+  },
   ping: async () => undefined,
   close: async () => undefined,
 } satisfies Sql);
+
+/** A copy with nothing in it and no game behind it: reads answer 503, applies do nothing. */
+export const noCopy = new Copy({ store: new MemoryCopyStore(), gateway: noGateway, log: () => undefined });
 
 export function stubCentre(answer: CenterAnswer = { state: "unavailable" }) {
   const asked: string[] = [];
@@ -49,6 +57,7 @@ export function createTestApp(overrides: Partial<AppDeps> = {}, centre = stubCen
     auth: createExpressAuth(centre.introspector),
     gateway: noGateway,
     history: noHistory,
+    copy: noCopy,
     verdictSource: allowAll,
     ...overrides,
   });

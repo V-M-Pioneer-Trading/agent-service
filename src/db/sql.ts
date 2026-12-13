@@ -32,6 +32,11 @@ export type SqlRow = readonly unknown[];
 export interface Sql {
   /** Runs one statement. Resolves with the rows of a SELECT (none for anything else); rejects with the driver's error. */
   execute(sql: string, params?: readonly SqlValue[]): Promise<SqlRow[]>;
+  /**
+   * Runs `fn` on one connection inside a transaction: committed when it resolves, rolled back when it rejects.
+   * The `Sql` it is given is that connection; a `transaction` on it just runs `fn` again on the same one.
+   */
+  transaction<T>(fn: (tx: Sql) => Promise<T>): Promise<T>;
   /** Takes a connection and pings it (database/sql's Ping). */
   ping(): Promise<void>;
   close(): Promise<void>;
@@ -64,6 +69,11 @@ export function poolOptions(config: MySqlConfig): mysql.PoolOptions {
   };
 }
 
+async function run(connection: mysql.PoolConnection, sql: string, params: readonly SqlValue[]): Promise<SqlRow[]> {
+  const [rows] = await connection.execute({ sql, values: [...params], rowsAsArray: true });
+  return Array.isArray(rows) ? (rows as unknown as SqlRow[]) : [];
+}
+
 export class MysqlSql implements Sql {
   private readonly pool: mysql.Pool;
   private readonly born = new WeakMap<object, number>();
@@ -94,8 +104,29 @@ export class MysqlSql implements Sql {
   async execute(sql: string, params: readonly SqlValue[] = []): Promise<SqlRow[]> {
     const connection = await this.take();
     try {
-      const [rows] = await connection.execute({ sql, values: [...params], rowsAsArray: true });
-      return Array.isArray(rows) ? (rows as unknown as SqlRow[]) : [];
+      return await run(connection, sql, params);
+    } finally {
+      connection.release();
+    }
+  }
+
+  async transaction<T>(fn: (tx: Sql) => Promise<T>): Promise<T> {
+    const connection = await this.take();
+    const bound: Sql = {
+      execute: (sql, params = []) => run(connection, sql, params),
+      transaction: (inner) => inner(bound),
+      ping: () => connection.ping(),
+      close: () => Promise.resolve(),
+    };
+    try {
+      await connection.beginTransaction();
+      const result = await fn(bound);
+      await connection.commit();
+      return result;
+    } catch (err) {
+      // A connection that cannot even roll back is not given back to the pool.
+      await connection.rollback().catch(() => { connection.destroy(); });
+      throw err;
     } finally {
       connection.release();
     }

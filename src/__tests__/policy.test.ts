@@ -17,4 +17,11 @@ describe("routePolicy and openapi.json", () => {
   it("name exactly the same routes", () => {
     expect(Object.keys(routePolicy).sort()).toEqual(specRoutes);
   });
+
+  // A repeated operationId makes a generated client (openapi-typescript) emit duplicate members and fail to compile.
+  it("give every operation its own operationId", () => {
+    const ids = Object.values(spec.paths).flatMap((methods) => Object.values(methods).map((op) => (op as { operationId: string }).operationId));
+    expect(ids.length).toBe(specRoutes.length);
+    expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
+  });
 });

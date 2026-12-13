@@ -37,6 +37,15 @@ export const routePolicy: Policy = {
   "POST /api/agent/v1/ships/:shipSymbol/purchase": SCOPE_FLEET_CONTROL,
   "POST /api/agent/v1/ships/:shipSymbol/sell": SCOPE_FLEET_CONTROL,
   "POST /api/agent/v1/contracts/:contractId/deliveries": SCOPE_FLEET_CONTROL,
+  // The stored copy of the game (meta#297): its reads need a session; what changes it, or the game's call it makes, needs fleet:control.
+  "GET /api/agent/v1/copy": "session",
+  "GET /api/agent/v1/copy/agent": "session",
+  "GET /api/agent/v1/copy/ships": "session",
+  "GET /api/agent/v1/copy/ships/:shipSymbol": "session",
+  "GET /api/agent/v1/copy/contracts": "session",
+  "GET /api/agent/v1/copy/differences": "session",
+  "POST /api/agent/v1/copy/reconcile": SCOPE_FLEET_CONTROL,
+  "POST /api/agent/v1/copy/apply": SCOPE_FLEET_CONTROL,
   // The reads served entirely from this service's own MySQL history: a visitor with no header is
   // served; a presented token is still verified, and a bad one is a 401, never a visitor.
   "GET /api/agent/v1/contracts/:contractId/deliveries": "none",
