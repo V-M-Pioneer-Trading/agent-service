@@ -17,7 +17,7 @@ import { UnreadableAnswer } from "../gateway/errors";
 import { stringifyJson } from "../gateway/json";
 import type { Caller, GatewayClient } from "../gateway/client";
 import type { Agent, Contract, Ship } from "../gateway/schema";
-import { instantOfDate, instantOfTime, toRfc3339 } from "../db/time";
+import { instantOfDate, instantOfTime, isZeroTime, toRfc3339 } from "../db/time";
 import type { Mutex } from "./mutex";
 import { decodeAgent, decodeContract, decodeShip, shipAt } from "./read";
 import type { CopyStore, DifferenceKind, Kind, NewDifference, Row } from "./store";
@@ -45,6 +45,9 @@ export async function walk<T>(
   for (let page = 1; ; page++) {
     const sentAt = clock();
     const answer = await fetchPage(page);
+    // The list changed while it was read: rows shift between pages, and a row can be missed while the count still adds up.
+    // Fail and let the next reconcile start over; nothing is written.
+    if (page > 1 && answer.meta.total !== total) throw new UnreadableAnswer(`${what}: the total changed from ${String(total)} to ${String(answer.meta.total)} during the walk`);
     total = answer.meta.total;
     const data = answer.data ?? [];
     if (data.length === 0) break;
@@ -66,6 +69,9 @@ const millisOf = (time: string): number => {
   const i = instantOfTime(time);
   return i.seconds * 1000 + Math.floor(i.nanos / 1e6);
 };
+
+/** A deadline the game gave and that has passed; no deadline (the zero time) is not one that passed. */
+const isPast = (time: string, now: number): boolean => !isZeroTime(instantOfTime(time)) && millisOf(time) < now;
 
 const sameList = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && [...a].sort().every((v, i) => v === [...b].sort()[i]);
 
@@ -168,7 +174,7 @@ async function settle(
     // An offered contract the copy lacks is added silently; an accepted one the copy did not know of is a difference.
     addedFields: (c) => (c.accepted ? ["added"] : []),
     // An unaccepted contract gone past its deadline to accept is removed silently.
-    removedFields: (c) => (!c.accepted && millisOf(c.deadlineToAccept) < now ? [] : ["removed"]),
+    removedFields: (c) => (!c.accepted && isPast(c.deadlineToAccept, now) ? [] : ["removed"]),
     note: (subject, fields) => { note("contract", subject, fields); },
   });
 

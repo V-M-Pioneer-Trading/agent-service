@@ -77,7 +77,12 @@ function shipPatch(p: { nav?: Ship["nav"]; fuel?: Ship["fuel"]; cargo?: Cargo; c
   return out;
 }
 
-function shipParts(symbol: string, patch: ShipPatch, agent?: Agent): Parts | null {
+/**
+ * The ship a path names, and what its answer changes. `claimed` are the ship symbols the answer itself carries (the cooldown's, the
+ * transaction's): one that is not the path's is an answer that does not belong to this path, and writes nothing.
+ */
+function shipParts(symbol: string, patch: ShipPatch, agent?: Agent, ...claimed: string[]): Parts | null {
+  if (claimed.some((c) => c !== "" && c !== symbol)) return null;
   const parts: Parts = { ship: { symbol, patch } };
   if (agent !== undefined && hasAgent(agent)) parts.agent = agent;
   return Object.keys(patch).length === 0 && parts.agent === undefined ? null : parts;
@@ -104,23 +109,23 @@ export const ACTIONS: readonly Action[] = [
   action("POST", ship("orbit"), navPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
   action("POST", ship("dock"), navPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
   // refuel: fuel, agent, cargo
-  action("POST", ship("refuel"), refuelPartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent)),
+  action("POST", ship("refuel"), refuelPartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
   // extraction: cargo and cooldown; a survey only the cooldown
-  action("POST", ship("extract"), extractionPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
-  action("POST", ship("extract/survey"), extractionPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
-  action("POST", ship("survey"), surveyPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
+  action("POST", ship("extract"), extractionPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
+  action("POST", ship("extract/survey"), extractionPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
+  action("POST", ship("survey"), surveyPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
   // trade: cargo and agent
-  action("POST", ship("purchase"), tradePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent)),
-  action("POST", ship("sell"), tradePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent)),
+  action("POST", ship("purchase"), tradePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
+  action("POST", ship("sell"), tradePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
   // contracts: accept and fulfil answer the contract and the agent; deliver the contract and the cargo of the ship in the request
-  action("POST", contract("accept"), contractPartsSchema, (_key, d) => contractParts(d.contract, d.agent)),
-  action("POST", contract("fulfill"), contractPartsSchema, (_key, d) => contractParts(d.contract, d.agent)),
+  action("POST", contract("accept"), contractPartsSchema, (key, d) => contractParts(key, d.contract, d.agent)),
+  action("POST", contract("fulfill"), contractPartsSchema, (key, d) => contractParts(key, d.contract, d.agent)),
   action(
     "POST",
     contract("deliver"),
     deliverPartsSchema,
-    (_key, d, body) => {
-      const parts = contractParts(d.contract);
+    (key, d, body) => {
+      const parts = contractParts(key, d.contract);
       if (parts !== null && body.shipSymbol !== "" && hasCargo(d.cargo)) parts.ship = { symbol: body.shipSymbol, patch: { cargo: d.cargo } };
       return parts;
     },
@@ -134,10 +139,10 @@ export const ACTIONS: readonly Action[] = [
     return parts;
   }),
   // outfitting: the mount or module list, cargo, agent
-  action("POST", ship("mounts/install"), mountPartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent)),
-  action("POST", ship("mounts/remove"), mountPartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent)),
-  action("POST", ship("modules/install"), modulePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent)),
-  action("POST", ship("modules/remove"), modulePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent)),
+  action("POST", ship("mounts/install"), mountPartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
+  action("POST", ship("mounts/remove"), mountPartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
+  action("POST", ship("modules/install"), modulePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
+  action("POST", ship("modules/remove"), modulePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
   // transfer: the sender's cargo from the answer; the receiver gains what the request says
   action(
     "POST",
@@ -152,8 +157,9 @@ export const ACTIONS: readonly Action[] = [
   ),
 ];
 
-function contractParts(c: Contract, agent?: Agent): Parts | null {
-  if (c.id === "") return null;
+/** The contract a path names: an answer for another contract than the path's writes nothing. */
+function contractParts(id: string, c: Contract, agent?: Agent): Parts | null {
+  if (c.id === "" || c.id !== id) return null;
   const parts: Parts = { contract: c };
   if (agent !== undefined && hasAgent(agent)) parts.agent = agent;
   return parts;
@@ -188,11 +194,15 @@ export interface ApplyInput {
 const stringify = (value: unknown): string => stringifyJson(value);
 const parse = <S extends Schema>(schema: S, doc: string): Decoded<S> => decode(schema, Buffer.from(doc, "utf8"));
 
+/** How often the "no action family of ours" line may be logged. */
+const IGNORED_LOG_EVERY_MS = 60_000;
+
 export class Applier {
   private readonly store: CopyStore;
   private readonly mutex: Mutex;
   private readonly clock: () => number;
   private readonly log: (line: string) => void;
+  private ignoredLoggedAt = Number.NEGATIVE_INFINITY;
 
   constructor(store: CopyStore, mutex: Mutex, clock: () => number, log: (line: string) => void) {
     this.store = store;
@@ -206,12 +216,17 @@ export class Applier {
     try {
       const found = findAction(input.method, input.path);
       if (found === null) {
-        this.log(`copy: ignoring ${input.method} ${input.path}: not an action family of ours`);
+        // A caller with fleet:control could flood the log with paths of no family: one line a minute.
+        const now = this.clock();
+        if (now - this.ignoredLoggedAt >= IGNORED_LOG_EVERY_MS) {
+          this.ignoredLoggedAt = now;
+          this.log(`copy: ignoring ${input.method} ${input.path}: not an action family of ours`);
+        }
         return;
       }
       const parts = found.action.parts(found.key, input.data, input.body);
       if (parts === null) {
-        this.log(`copy: ignoring ${input.method} ${input.path}: the answer holds nothing to keep`);
+        this.log(`copy: ignoring ${input.method} ${input.path}: the answer holds nothing to keep, or belongs to another ship or contract than its path names`);
         return;
       }
       // A clock that runs ahead of ours must not make the row refuse every later answer.

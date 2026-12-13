@@ -322,6 +322,17 @@ when it falls short of the total the reconcile fails and writes nothing.
 This service never starts a reconcile by itself: no boot reconcile, no timer. automation-service's check loop and the operator's
 button call `POST /copy/reconcile`. The six live read routes are unchanged and still ask the game; the `/copy` reads never do.
 
+A walk whose `meta.total` changes between two of its pages fails the reconcile (a row can move to a page already read and be
+missed while the count still adds up); nothing is written, and the next reconcile starts over.
+
+**Trust and limits of `POST /copy/apply`.** An answer for `/my/ships/{s}/...` or `/my/contracts/{id}/...` writes nothing when the
+ship or contract it carries (the cooldown's or transaction's ship, the contract's id) is not the path's. Beyond that, any caller
+with `fleet:control` can still write the copy through `/copy/apply` (a ship that does not exist through `POST /my/ships`, the
+agent's credits) until the next reconcile corrects it and records a difference; `fleet:control` already spends credits. An exact
+duplicate delivery of one transfer answer (same `receivedAt`) applies the receiver's units twice: fleet-service sends each answer once
+with no retry, and a strict comparison would drop a real second transfer in the same millisecond. An answer is dropped only when
+older than its row.
+
 **Rollback runbook.** The copy tables are inert for the previous image. After reverting this PR and before rolling forward
 again, empty all five (`TRUNCATE TABLE copy_ship, copy_contract, copy_agent, copy_state, copy_difference`, one statement each),
 so that the first reconcile is a first load (no flood of differences) and no stale ship is served.

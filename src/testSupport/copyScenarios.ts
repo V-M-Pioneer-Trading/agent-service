@@ -6,7 +6,7 @@
 
 import request from "supertest";
 import { Copy } from "../copy";
-import type { CopyStore } from "../copy/store";
+import type { AgentRow, CopyStore, Difference, Kind, NewDifference, Row } from "../copy/store";
 import { HistoryStore } from "../db/history";
 import { GatewayClient } from "../gateway/client";
 import { agent, contract, FakeGame, iso, line, ship, T0, type Json } from "./fakeGame";
@@ -23,15 +23,62 @@ const READER = { state: "active", identity: { sub: "u", kind: "operator", scopes
 const SESSION = "Bearer a-session";
 const API = "/api/agent/v1";
 
+/** A store whose next transaction waits, once its function has run and before it commits, for `release()`: the swap is open while a test acts. */
+class HoldingStore implements CopyStore {
+  private next: { reached: () => void; gate: Promise<void> } | null = null;
+  private readonly inner: CopyStore;
+
+  constructor(inner: CopyStore) {
+    this.inner = inner;
+  }
+
+  arm(): { reached: Promise<void>; release: () => void } {
+    let reached = (): void => undefined;
+    let release = (): void => undefined;
+    const seen = new Promise<void>((resolve) => { reached = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    this.next = { reached, gate };
+    return { reached: seen, release };
+  }
+
+  async transaction<T>(fn: (tx: CopyStore) => Promise<T>): Promise<T> {
+    const hold = this.next;
+    this.next = null;
+    return await this.inner.transaction(async (tx) => {
+      const out = await fn(tx);
+      if (hold !== null) {
+        hold.reached();
+        await hold.gate;
+      }
+      return out;
+    });
+  }
+
+  rows(kind: Kind): Promise<Row[]> { return this.inner.rows(kind); }
+  row(kind: Kind, key: string): Promise<Row | null> { return this.inner.row(kind, key); }
+  put(kind: Kind, row: Row): Promise<void> { return this.inner.put(kind, row); }
+  remove(kind: Kind, key: string): Promise<void> { return this.inner.remove(kind, key); }
+  agent(): Promise<AgentRow | null> { return this.inner.agent(); }
+  putAgent(row: AgentRow): Promise<void> { return this.inner.putAgent(row); }
+  clear(): Promise<void> { return this.inner.clear(); }
+  lastReconciledAt(): Promise<number | null> { return this.inner.lastReconciledAt(); }
+  setLastReconciledAt(at: number): Promise<void> { return this.inner.setLastReconciledAt(at); }
+  addDifference(d: NewDifference): Promise<void> { return this.inner.addDifference(d); }
+  pruneDifferences(before: number): Promise<void> { return this.inner.pruneDifferences(before); }
+  differences(after: bigint, limit: number): Promise<Difference[]> { return this.inner.differences(after, limit); }
+  latestDifferenceId(): Promise<bigint> { return this.inner.latestDifferenceId(); }
+}
+
 async function harness(make: () => Promise<StoreHandle>) {
   const game = new FakeGame();
   const url = await game.listen();
   const handle = await make();
+  const store = new HoldingStore(handle.store);
   const time = { now: T0 };
   const clock = (): number => ++time.now;
   const gateway = new GatewayClient(`${url}/proxy`);
   const log: string[] = [];
-  const copy = new Copy({ store: handle.store, gateway, clock, log: (l) => void log.push(l) });
+  const copy = new Copy({ store, gateway, clock, log: (l) => void log.push(l) });
   const deps = { gateway, copy, history: new HistoryStore(new FakeSql()), errorLog: () => undefined };
   const writer = createTestApp(deps, stubCentre(WRITER)).app;
   const reader = createTestApp(deps, stubCentre(READER)).app;
@@ -50,7 +97,7 @@ async function harness(make: () => Promise<StoreHandle>) {
     post,
     stamp,
     reader,
-    store: handle.store,
+    store,
     advance: (ms: number): void => { time.now += ms; },
     reconcile: () => post("/copy/reconcile"),
     apply: (method: "POST" | "PATCH", path: string, data: Json, body: Json | null = null, receivedAt: string = stamp()) =>
@@ -183,6 +230,21 @@ export function copyScenarios(name: string, make: () => Promise<StoreHandle>): v
         h.game.afterShipsPage = null;
         expect((await h.reconcile()).status).toBe(200);
         expect(((await h.get("/copy/ships")).body as Json[]).length).toBe(42);
+      });
+
+      it("a list that shrinks while it is read fails the walk: no row is deleted for want of a page, no false difference", async () => {
+        await load(names(41).map((s) => ship(s)));
+        const loaded = ((await h.get("/copy")).body as Json).lastReconciledAt;
+        h.game.afterShipsPage = (page) => {
+          if (page === 1) h.game.ships = h.game.ships.slice(1);
+        };
+        const before = gameRequests();
+        expect((await h.reconcile()).status).toBe(502);
+        expect(gameRequests() - before).toBe(3);
+        h.game.afterShipsPage = null;
+        expect(((await h.get("/copy/ships")).body as Json[]).map((s) => s.symbol)).toEqual(names(41));
+        expect(await differences()).toEqual([]);
+        expect(((await h.get("/copy")).body as Json).lastReconciledAt).toBe(loaded);
       });
 
       it("a failing upstream is relayed and changes nothing: not the copy, not lastReconciledAt", async () => {
@@ -389,12 +451,13 @@ export function copyScenarios(name: string, make: () => Promise<StoreHandle>): v
 
       it("extraction: extract, extract with a survey and survey give cargo and cooldown", async () => {
         const before = await loaded();
-        const cooldown = { shipSymbol: "S-1", totalSeconds: 80, remainingSeconds: 80, expiration: iso(h.time.now + 80_000) };
+        const cooldownOf = (symbol: string): Json => ({ shipSymbol: symbol, totalSeconds: 80, remainingSeconds: 80, expiration: iso(h.time.now + 80_000) });
+        const cooldown = cooldownOf("S-1");
         await h.apply("POST", "/my/ships/S-1/extract", { cooldown, extraction: {}, cargo: cargo(13, [line("IRON", 10), line("COPPER", 3)]) });
         let s = await h.ship("S-1");
         expect(((s.cargo as Json).inventory as Json[]).map((l) => l.symbol)).toEqual(["IRON", "COPPER"]);
         expect((s.cooldown as Json).remainingSeconds).toBe(80);
-        await h.apply("POST", "/my/ships/S-2/extract/survey", { cooldown, surveys: [], cargo: cargo(4, [line("ICE", 4)]) });
+        await h.apply("POST", "/my/ships/S-2/extract/survey", { cooldown: cooldownOf("S-2"), surveys: [], cargo: cargo(4, [line("ICE", 4)]) });
         expect(((await h.ship("S-2")).cargo as Json).units).toBe(4);
         h.advance(90_000);
         await h.apply("POST", "/my/ships/S-1/survey", { cooldown: { ...cooldown, expiration: iso(h.time.now + 20_000), totalSeconds: 20, remainingSeconds: 20 }, surveys: [] });
@@ -480,6 +543,61 @@ export function copyScenarios(name: string, make: () => Promise<StoreHandle>): v
         expect((await h.apply("POST", "/my/ships/S-1/jettison", { cargo: cargo(0) })).status).toBe(204);
         expect(h.log.some((l) => l.includes("/my/ships/S-1/jettison"))).toBe(true);
         expect(((await h.ship("S-1")).cargo as Json).units).toBe(10);
+      });
+
+      it("an answer that names another contract or ship than its path writes nothing", async () => {
+        await loaded();
+        const ok = async (path: string, data: Json, body: Json | null = null): Promise<void> => {
+          expect((await h.apply("POST", path, data, body)).status).toBe(204);
+        };
+        await ok("/my/contracts/C-2/accept", { agent: agent("MINE", 5), contract: contract("C-9", { accepted: true }) });
+        await ok("/my/contracts/C-1/fulfill", { agent: agent("MINE", 5), contract: contract("C-9", { accepted: true, fulfilled: true }) });
+        await ok("/my/contracts/C-2/deliver", { contract: contract("C-9", { accepted: true }), cargo: cargo(1) }, { shipSymbol: "S-1", tradeSymbol: "IRON_ORE", units: 1 });
+        await ok("/my/ships/S-1/extract", { cooldown: { shipSymbol: "S-2", totalSeconds: 80, remainingSeconds: 80, expiration: iso(h.time.now + 80_000) }, cargo: cargo(99) });
+        await ok("/my/ships/S-1/sell", { agent: agent("MINE", 5), cargo: cargo(99), transaction: { ...tx, shipSymbol: "S-2" } });
+        const contracts = (await h.get("/copy/contracts")).body as { id: string; accepted: boolean; fulfilled: boolean }[];
+        expect(contracts.map((c) => [c.id, c.accepted, c.fulfilled])).toEqual([["C-1", true, false], ["C-2", false, false]]);
+        expect(((await h.ship("S-1")).cargo as Json).units).toBe(10);
+        expect(((await h.get("/copy/agent")).body as Json).credits).toBe(1000);
+        expect(await differences()).toEqual([]);
+        expect(h.log.filter((l) => l.includes("another ship or contract"))).toHaveLength(5);
+      });
+
+      it("a stale contract answer and a stale agent answer are dropped", async () => {
+        await loaded();
+        const old = iso(T0 + 1);
+        await h.apply("POST", "/my/contracts/C-2/accept", { agent: agent("MINE", 5), contract: contract("C-2", { accepted: true }) }, null, old);
+        const contracts = (await h.get("/copy/contracts")).body as { id: string; accepted: boolean }[];
+        expect(contracts.map((c) => [c.id, c.accepted])).toEqual([["C-1", true], ["C-2", false]]);
+        await h.apply("POST", "/my/ships/S-1/sell", { agent: agent("MINE", 9999), cargo: cargo(6, [line("IRON", 6)]), transaction: tx }, null, old);
+        expect(((await h.get("/copy/agent")).body as Json).credits).toBe(1000);
+        expect(((await h.ship("S-1")).cargo as Json).units).toBe(10);
+      });
+
+      it("a ship bought while the walk runs is kept, last, with no difference", async () => {
+        await loaded();
+        h.game.holdTarget = "/proxy/my/contracts";
+        const running = h.reconcile().then((r) => r);
+        await h.game.held_();
+        await h.apply("POST", "/my/ships", { agent: agent("MINE", 400), ship: ship("NEW-1") });
+        h.game.release();
+        expect((await running).status).toBe(200);
+        expect(((await h.get("/copy/ships")).body as Json[]).map((s) => s.symbol)).toEqual(["S-1", "S-2", "NEW-1"]);
+        expect(await differences()).toEqual([]);
+      });
+
+      it("the swap and an answer take turns: an answer that arrives while the swap is open stands after it", async () => {
+        await loaded();
+        const hold = h.store.arm();
+        const running = h.reconcile().then((r) => r);
+        await hold.reached;
+        const applying = h.apply("POST", "/my/ships/S-1/sell", { agent: agent("MINE", 1100), cargo: cargo(6, [line("IRON", 6)]), transaction: tx }).then((r) => r);
+        await new Promise((r) => setTimeout(r, 50));
+        hold.release();
+        expect([(await running).status, (await applying).status]).toEqual([200, 204]);
+        expect(((await h.ship("S-1")).cargo as Json).units).toBe(6);
+        expect(((await h.get("/copy/agent")).body as Json).credits).toBe(1100);
+        expect(await differences()).toEqual([]);
       });
 
       it("a part for a ship the copy does not have is ignored", async () => {

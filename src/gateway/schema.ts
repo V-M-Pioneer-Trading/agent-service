@@ -137,17 +137,20 @@ const cooldownSchema = shipSchema.fields.cooldown;
 const mountsSchema = shipSchema.fields.mounts;
 const modulesSchema = shipSchema.fields.modules;
 
+/** What an answer's `transaction` says about its subject: the ship it was for (checked against the path by copy/apply.ts). */
+const transactionOf = struct({ shipSymbol: text });
+
 /** navigate, and `PATCH nav`: the new nav and the fuel. */
 export const flightPartsSchema = struct({ nav: navSchema, fuel: fuelSchema });
 /** orbit and dock: the new nav. */
 export const navPartsSchema = struct({ nav: navSchema });
 /** refuel: fuel, agent and (newer API versions) cargo. */
-export const refuelPartsSchema = struct({ agent: agentSchema, fuel: fuelSchema, cargo: cargoSchema });
+export const refuelPartsSchema = struct({ agent: agentSchema, fuel: fuelSchema, cargo: cargoSchema, transaction: transactionOf });
 /** extract, extract with a survey, and survey (which carries no cargo): cargo and cooldown. */
 export const extractionPartsSchema = struct({ cargo: cargoSchema, cooldown: cooldownSchema });
 export const surveyPartsSchema = struct({ cooldown: cooldownSchema });
 /** purchase and sell cargo: the same shape as the write routes' own answers. */
-export const tradePartsSchema = struct({ agent: agentSchema, cargo: cargoSchema });
+export const tradePartsSchema = struct({ agent: agentSchema, cargo: cargoSchema, transaction: transactionOf });
 /** deliver: the contract and the sender's cargo. */
 export const deliverPartsSchema = struct({ contract: contractSchema, cargo: cargoSchema });
 /** accept and fulfil. */
@@ -155,9 +158,9 @@ export const contractPartsSchema = struct({ agent: agentSchema, contract: contra
 /** purchase ship. */
 export const shipyardPartsSchema = struct({ agent: agentSchema, ship: shipSchema });
 /** install and remove a mount: the ship's whole mount list after, cargo and agent. */
-export const mountPartsSchema = struct({ agent: agentSchema, mounts: mountsSchema, cargo: cargoSchema });
+export const mountPartsSchema = struct({ agent: agentSchema, mounts: mountsSchema, cargo: cargoSchema, transaction: transactionOf });
 /** install and remove a module. */
-export const modulePartsSchema = struct({ agent: agentSchema, modules: modulesSchema, cargo: cargoSchema });
+export const modulePartsSchema = struct({ agent: agentSchema, modules: modulesSchema, cargo: cargoSchema, transaction: transactionOf });
 /** transfer: the sender's cargo; the receiver is told by the request. */
 export const transferPartsSchema = struct({ cargo: cargoSchema });
 /** transfer's request body. */
