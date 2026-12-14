@@ -83,7 +83,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   `reconcile` (single flight; walk at `limit=20` with no page cap, ended by dedupe, a page with nothing new and the total; one transaction, on
   one in-process mutex shared with `apply`). Rows are `doc` LONGTEXT written by `stringifyJson` and read through the decoder, never a JSON
   column. **This service never starts a reconcile by itself** (no boot call, no timer): the contract harness fails on unscripted gateway
-  calls, and the trigger lives in automation-service. The six live reads are unchanged. Differences follow spec gate item 5 (`copy/reconcile.ts`
+  calls, and the trigger lives in automation-service. The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); the six live reads are unchanged (`session`). Differences follow spec gate item 5 (`copy/reconcile.ts`
   `shipFields`, `contractFields`); time-moved values are worked out at read (`copy/read.ts` `shipAt`). The tables are additive; before rolling
   forward after a rollback, truncate all five (README).
 * **Controllers** write their answers themselves (`controllers/support.ts`): tsoa would 204 a null list and
@@ -176,7 +176,7 @@ Stated so a violation is recognisable in review:
    startup; a route answering a mutating method that declares `none` or ignores credentials refuses startup; a
    route added outside tsoa without a declaration refuses startup too. `policy.test.ts` pins the whole table
    against `openapi.json`.
-4. **Every SpaceTraders-backed route is `session` or a scope**, and relays the caller's session. A route that
+4. **Every SpaceTraders-backed route is `session` or a scope** (the stored-copy reads are `none`: they never call the game), and relays the caller's session. A route that
    sends st-gateway no session lands every call in the background lane.
 5. **History writes never fail a request.** The upstream call has already changed game state that cannot be
    rolled back. `persistence.ts` logs and returns.
