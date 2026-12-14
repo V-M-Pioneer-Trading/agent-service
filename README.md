@@ -7,7 +7,7 @@ of its own**: the caller sends a Clerk session or machine token, auth-service ve
 service relays it verbatim to st-gateway, and st-gateway injects the agent's SpaceTraders token.
 That single fact explains most of the design —
 including why the two history endpoints need no session at all (they never touch SpaceTraders).
-The read routes need a signed-in session but no particular permission: the tier auth-design.md
+The live read routes need a signed-in session but no particular permission (the stored-copy reads and the two history reads are public): the tier auth-design.md
 decision 18 set before st-gateway injected the token, and decision 21 kept.
 
 What the service *does* keep is history. Ship purchases, cargo purchases and cargo sells are
@@ -240,9 +240,9 @@ they are not part of the resource API's compatibility surface.
 | POST | `/contracts/{contractId}/deliveries` | write | Internal; called by fleet-service after a successful deliver-contract, forwarding its caller's session (meta#71) |
 | GET | `/contracts/{contractId}/deliveries` | public | Oldest first |
 | GET | `/transactions` | public | Newest first; `shipSymbol`, `type`, `limit` filters |
-| GET | `/copy` | read | How the stored copy stands: `{ lastReconciledAt, reconciling, startedAt, latestDifferenceId }` |
-| GET | `/copy/agent`, `/copy/ships`, `/copy/ships/{shipSymbol}`, `/copy/contracts` | read | The stored copy, same shapes as the live reads, never a call to the game; 503 + `Retry-After: 10` before the first reconcile |
-| GET | `/copy/differences?after=<id>` | read | What reconciles found different, id ascending, at most 100 |
+| GET | `/copy` | public | How the stored copy stands: `{ lastReconciledAt, reconciling, startedAt, latestDifferenceId }` |
+| GET | `/copy/agent`, `/copy/ships`, `/copy/ships/{shipSymbol}`, `/copy/contracts` | public | The stored copy, same shapes as the live reads, never a call to the game; 503 + `Retry-After: 10` before the first reconcile |
+| GET | `/copy/differences?after=<id>` | public | What reconciles found different, id ascending, at most 100 |
 | POST | `/copy/reconcile` | write | Compares the copy with the game and takes the game's value; joins a running one; answers `{ lastReconciledAt }` |
 | POST | `/copy/apply` | write | Internal; fleet-service forwards each action's answer so the copy follows without a read. 204 |
 
