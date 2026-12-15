@@ -6,6 +6,7 @@ How heinzelwerk agents work in this repo. Mode rules (single repo vs workspace) 
 - **Backend paths**: whole repo except `contract/` (`src/`, `scripts/`, `Dockerfile`, `openapi.json`, `.github/`)
 - **Worktree setup** (run once in every new task worktree): `npm ci --ignore-scripts`
 - **Checks** (validator runs every one, in order; copied from CI, quiet flags only; a status note goes after the closing backtick, never inside the span, which must run as pasted):
+  - `actionlint` (local equivalent of the CI step, which downloads actionlint 1.7.12 into `$RUNNER_TEMP` and checks its sha256; install shellcheck first, else the local run skips the `run:` script checks (verified 2026-10-29 @ cd0b1eb: `command -v shellcheck` → not found))
   - `npm run check:deps`
   - `npm audit --audit-level=high`
   - `npm run typecheck`
@@ -27,14 +28,14 @@ How heinzelwerk agents work in this repo. Mode rules (single repo vs workspace) 
   - `contract/**`: pinned parity suite; never edit to make code pass
   - `scripts/run-contract.cjs` and its inputs `contract-skip*` (`contract-skip.txt`, `contract-skip-passing.txt`, `contract-skip.expected`): the judge of the contract suite; it reads those three files (`scripts/run-contract.cjs:126-128`), so editing a skip list or an expected count decides what the suite may skip
   - `contract/fixtures/gateway-errors.json`: sha256-pinned vendored copy (`contract/fixtures/SOURCE.txt:5`, `contract/suites/pins.ts:22-24`)
-  - `.github/workflows/container.yml:186-330`: a merge to `main` deploys to production (arm64 image, GHCR, SSM redeploy of instance `i-011b6b82a9072a385`, `:293-294`)
-  - `.github/workflows/container.yml` job names `test` (:43), `contract` (:108), `image` (:168): required checks, never rename (`CLAUDE.md:27-28`)
+  - `.github/workflows/container.yml:207-353`: a merge to `main` deploys to production (arm64 image, GHCR, SSM redeploy of instance `i-011b6b82a9072a385`, `:316-317`)
+  - `.github/workflows/container.yml` job names `test` (:43), `contract` (:125), `image` (:187): required checks, never rename (`CLAUDE.md:27-28`)
   - `src/server.ts:200-203`, `src/config.ts:184-188`: startup refusal order; missing `AUTH_INTROSPECTION_*` must crash before DB wait
   - `Dockerfile:24-27`: deps stage fails the build on compiled files in `node_modules`
   - `package.json:24`, `allowed-dependencies.txt`, `dependency-snapshot.txt`: dependency gate; lockfile change needs `npm run snapshot:deps`
   - Stored copy (meta#297): every reader of agent, ships and contracts reads it, so a wrong row is a wrong decision everywhere. `POST /copy/apply` and `POST /copy/reconcile` are `fleet:control` (`src/auth.ts:47-48`): any holder of that scope writes the copy, bounded only by the path table `ACTIONS` (`src/copy/apply.ts:105`) and the path-names-the-subject check (`src/copy/apply.ts:160-162`, `:229`); the reconcile walk must fail rather than write a partial list (`src/copy/reconcile.ts:37-64`: dedupe, total changed mid-walk, fewer rows than `meta.total`); this service never starts a reconcile itself (`src/copy/index.ts:8-9`), because the contract harness fails on unscripted gateway calls
 - **Contracts** (see team-modes **Contract changes**; validator checks every diff touching these):
-  - API: `openapi.json` (committed, `npm run openapi`; synced to meta `../meta/openapi/agent-service.json` by `.github/workflows/container.yml:336-338`) = single source of truth backend ↔ frontend · provider backend
+  - API: `openapi.json` (committed, `npm run openapi`; synced to meta `../meta/openapi/agent-service.json` by `.github/workflows/container.yml:361-363`) = single source of truth backend ↔ frontend · provider backend
   - Provided: `/api/agent/v1/*` per `src/auth.ts:22-53`, `GET /health`, `GET /api/agent/health` · consumers command-interface (`../command-interface/src/api/agentService.ts:21`), automation-service (`../automation-service/src/gameClients.ts:351,358-383,410,422`), fleet-service (`../fleet-service/src/controllers/contracts.controller.ts:50`)
   - Consumed: st-gateway `ST_GATEWAY_URL` + `/proxy` (`src/config.ts:238`, calls `src/gateway/client.ts:146-175`) · provider st-gateway; auth-service `POST /auth/v1/introspect` via clerk-client v2.0.1 (`package.json:24`, env `src/config.ts:184-188`) · provider auth-service
   - Consumed: automation-service `GET {AUTOMATION_SERVICE_URL}/autopilot/ships/{ship}/hand-control` from `src/handControl.ts` (env `src/config.ts`, default `http://localhost:3003/api/automation/v1`) · provider automation-service (`../automation-service` PR #71); refusal 409/503 JSON `{ error: { code, message } }` is answered on purchase/sell only
