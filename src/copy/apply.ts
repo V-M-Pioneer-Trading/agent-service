@@ -46,6 +46,8 @@ export interface Parts {
   ship?: { symbol: string; patch: ShipPatch; whole?: Ship };
   /** A whole contract: accept, fulfil and deliver all answer with it. */
   contract?: Contract;
+  /** The contract is new (negotiate): written only when the copy has no row of that id, never over one. */
+  contractIsNew?: boolean;
   /** The receiver of a transfer gains `units` of `trade`. */
   transfer?: { to: string; trade: string; units: bigint };
 }
@@ -146,6 +148,9 @@ export const ACTIONS: readonly Action[] = [
   action("POST", ship("mounts/remove"), mountPartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
   action("POST", ship("modules/install"), modulePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
   action("POST", ship("modules/remove"), modulePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
+  // jettison: the ship's cargo after; negotiate: a new contract offer, inserted and never written over a row
+  action("POST", ship("jettison"), transferPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
+  action("POST", ship("negotiate/contract"), contractPartsSchema, (_key, d) => newContractParts(d.contract)),
   // transfer: the sender's cargo from the answer; the receiver gains what the request says
   action(
     "POST",
@@ -166,6 +171,12 @@ function contractParts(id: string, c: Contract, agent?: Agent): Parts | null {
   const parts: Parts = { contract: c };
   if (agent !== undefined && hasAgent(agent)) parts.agent = agent;
   return parts;
+}
+
+/** A contract the game has just offered: not accepted, not fulfilled, with an id. Anything else is not a new offer and writes nothing. */
+function newContractParts(c: Contract): Parts | null {
+  if (c.id === "" || c.accepted || c.fulfilled) return null;
+  return { contract: c, contractIsNew: true };
 }
 
 /** The table entry for a request, and the key its path names. `null`: no action family of ours. */
@@ -294,6 +305,6 @@ async function write(tx: CopyStore, parts: Parts, at: number): Promise<void> {
     const { id } = parts.contract;
     const row = await tx.row("contract", id);
     if (row === null) await tx.put("contract", { key: id, position: await nextPosition(tx, "contract"), doc: stringify(parts.contract), answeredAt: at });
-    else if (row.answeredAt <= at) await tx.put("contract", { key: id, position: row.position, doc: stringify(parts.contract), answeredAt: at });
+    else if (parts.contractIsNew !== true && row.answeredAt <= at) await tx.put("contract", { key: id, position: row.position, doc: stringify(parts.contract), answeredAt: at });
   }
 }

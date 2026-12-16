@@ -562,13 +562,63 @@ export function copyScenarios(name: string, make: () => Promise<StoreHandle>): v
         expect(gameRequests()).toBe(before);
       });
 
+      it("jettison: part of a stack leaves the rest, all of it leaves an empty hold, and no game read follows", async () => {
+        const before = await loaded();
+        await h.apply("POST", "/my/ships/S-1/jettison", { cargo: cargo(4, [line("IRON", 4)]) }, { symbol: "IRON", units: 6 });
+        expect((await h.ship("S-1")).cargo).toEqual(cargo(4, [line("IRON", 4)]));
+        await h.apply("POST", "/my/ships/S-1/jettison", { cargo: cargo(0) }, { symbol: "IRON", units: 4 });
+        expect((await h.ship("S-1")).cargo).toEqual(cargo(0));
+        expect(gameRequests()).toBe(before);
+      });
+
+      it("jettison for a ship the copy lacks, or an answer older than the row, writes nothing", async () => {
+        await loaded();
+        await h.apply("POST", "/my/ships/GHOST/jettison", { cargo: cargo(0) }, { symbol: "IRON", units: 1 });
+        expect((await h.get("/copy/ships/GHOST")).status).toBe(404);
+        await h.apply("POST", "/my/ships/S-1/jettison", { cargo: cargo(0) }, { symbol: "IRON", units: 10 }, iso(T0 + 1));
+        expect(((await h.ship("S-1")).cargo as Json).units).toBe(10);
+      });
+
+      it("negotiate: the new offer joins the contracts, last, stamped, with no game read", async () => {
+        const before = await loaded();
+        await h.apply("POST", "/my/ships/S-1/negotiate/contract", { contract: contract("C-3") });
+        const contracts = (await h.get("/copy/contracts")).body as { id: string; accepted: boolean }[];
+        expect(contracts.map((c) => [c.id, c.accepted])).toEqual([["C-1", true], ["C-2", false], ["C-3", false]]);
+        expect(await differences()).toEqual([]);
+        expect(gameRequests()).toBe(before);
+      });
+
+      it("negotiate is insert-only: an id the copy has, an accepted or fulfilled contract, and an empty id change nothing", async () => {
+        await loaded();
+        const path = "/my/ships/S-1/negotiate/contract";
+        await h.apply("POST", path, { contract: contract("C-1", { accepted: false }) });
+        await h.apply("POST", path, { contract: contract("C-2", { accepted: true }) });
+        await h.apply("POST", path, { contract: contract("C-4", { accepted: true }) });
+        await h.apply("POST", path, { contract: contract("C-5", { accepted: true, fulfilled: true }) });
+        await h.apply("POST", path, { contract: contract("") });
+        const contracts = (await h.get("/copy/contracts")).body as { id: string; accepted: boolean; fulfilled: boolean }[];
+        expect(contracts.map((c) => [c.id, c.accepted, c.fulfilled])).toEqual([["C-1", true, false], ["C-2", false, false]]);
+      });
+
+      it("a negotiated offer that lands while a reconcile runs survives it, with no difference", async () => {
+        await loaded();
+        h.game.holdTarget = "/proxy/my/contracts";
+        const running = h.reconcile().then((r) => r);
+        await h.game.held_();
+        await h.apply("POST", "/my/ships/S-1/negotiate/contract", { contract: contract("C-3") });
+        h.game.release();
+        expect((await running).status).toBe(200);
+        expect(((await h.get("/copy/contracts")).body as { id: string }[]).map((c) => c.id)).toEqual(["C-1", "C-2", "C-3"]);
+        expect(await differences()).toEqual([]);
+      });
+
       it("an answer older than the row is dropped; a path of no family of ours is accepted and ignored with a log line", async () => {
         await loaded();
         const old = iso(T0 + 1);
         expect((await h.apply("POST", "/my/ships/S-1/orbit", { nav: ship("S-1", { status: "IN_ORBIT" }).nav }, null, old)).status).toBe(204);
         expect(((await h.ship("S-1")).nav as Json).status).toBe("DOCKED");
-        expect((await h.apply("POST", "/my/ships/S-1/jettison", { cargo: cargo(0) })).status).toBe(204);
-        expect(h.log.some((l) => l.includes("/my/ships/S-1/jettison"))).toBe(true);
+        expect((await h.apply("POST", "/my/ships/S-1/scan/systems", { cargo: cargo(0) })).status).toBe(204);
+        expect(h.log.some((l) => l.includes("/my/ships/S-1/scan/systems"))).toBe(true);
         expect(((await h.ship("S-1")).cargo as Json).units).toBe(10);
       });
 
