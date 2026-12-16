@@ -140,8 +140,10 @@ const modulesSchema = shipSchema.fields.modules;
 /** What an answer's `transaction` says about its subject: the ship it was for (checked against the path by copy/apply.ts). */
 const transactionOf = struct({ shipSymbol: text });
 
-/** navigate, and `PATCH nav`: the new nav and the fuel. */
+/** navigate, warp, and `PATCH nav`: the new nav and the fuel. */
 export const flightPartsSchema = struct({ nav: navSchema, fuel: fuelSchema });
+/** jump: the new nav, the cooldown, and the antimatter bought (the agent's credits, the ship the purchase was for). */
+export const jumpPartsSchema = struct({ nav: navSchema, cooldown: cooldownSchema, agent: agentSchema, transaction: transactionOf });
 /** orbit and dock: the new nav. */
 export const navPartsSchema = struct({ nav: navSchema });
 /** refuel: fuel, agent and (newer API versions) cargo. */

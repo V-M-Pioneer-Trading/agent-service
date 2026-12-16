@@ -16,6 +16,7 @@ import {
   deliveryRequestSchema,
   extractionPartsSchema,
   flightPartsSchema,
+  jumpPartsSchema,
   modulePartsSchema,
   mountPartsSchema,
   navPartsSchema,
@@ -103,8 +104,10 @@ const ship = (rest: string): RegExp => new RegExp(`^/my/ships/([^/]+)/${rest}$`)
 const contract = (rest: string): RegExp => new RegExp(`^/my/contracts/([^/]+)/${rest}$`);
 
 export const ACTIONS: readonly Action[] = [
-  // flight: nav and fuel
+  // flight: nav and fuel; a jump gives nav, cooldown and agent
   action("POST", ship("navigate"), flightPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
+  action("POST", ship("warp"), flightPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
+  action("POST", ship("jump"), jumpPartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.cooldown.shipSymbol, d.transaction.shipSymbol)),
   action("PATCH", ship("nav"), flightPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
   action("POST", ship("orbit"), navPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
   action("POST", ship("dock"), navPartsSchema, (key, d) => shipParts(key, shipPatch(d))),

@@ -440,6 +440,33 @@ export function copyScenarios(name: string, make: () => Promise<StoreHandle>): v
         expect(gameRequests()).toBe(before);
       });
 
+      it("jump gives the new system's nav, the cooldown and the agent; warp gives nav and fuel; neither reads the game", async () => {
+        const before = await loaded();
+        const inSystem = (at: string, system: string, status = "IN_ORBIT"): Json => ({ ...(ship("S-1", { status, at }).nav as Json), systemSymbol: system });
+        const jumpTx = { ...tx, waypointSymbol: "X1-A-1", tradeSymbol: "ANTIMATTER", type: "PURCHASE", totalPrice: 90 };
+        const cooldown = { shipSymbol: "S-1", totalSeconds: 60, remainingSeconds: 60, expiration: iso(h.time.now + 60_000) };
+        expect((await h.apply("POST", "/my/ships/S-1/jump", { nav: inSystem("X1-B-I1", "X1-B"), cooldown, transaction: jumpTx, agent: agent("MINE", 910) })).status).toBe(204);
+        let s = await h.ship("S-1");
+        expect([(s.nav as Json).systemSymbol, (s.nav as Json).waypointSymbol, (s.cooldown as Json).remainingSeconds]).toEqual(["X1-B", "X1-B-I1", 60]);
+        expect(((await h.get("/copy/agent")).body as Json).credits).toBe(910);
+
+        expect((await h.apply("POST", "/my/ships/S-1/warp", { nav: inSystem("X1-C-A1", "X1-C"), fuel: fuel(12) })).status).toBe(204);
+        s = await h.ship("S-1");
+        expect([(s.nav as Json).systemSymbol, (s.fuel as Json).current, (s.cooldown as Json).remainingSeconds]).toEqual(["X1-C", 12, 60]);
+        expect(gameRequests()).toBe(before);
+      });
+
+      it("a jump answer whose cooldown or transaction names another ship writes nothing", async () => {
+        await loaded();
+        const nav = { ...(ship("S-1", { status: "IN_ORBIT", at: "X1-B-I1" }).nav as Json), systemSymbol: "X1-B" };
+        const cooldown = (symbol: string): Json => ({ shipSymbol: symbol, totalSeconds: 60, remainingSeconds: 60, expiration: iso(h.time.now + 60_000) });
+        await h.apply("POST", "/my/ships/S-1/jump", { nav, cooldown: cooldown("S-2"), transaction: tx, agent: agent("MINE", 5) });
+        await h.apply("POST", "/my/ships/S-1/jump", { nav, cooldown: cooldown("S-1"), transaction: { ...tx, shipSymbol: "S-2" }, agent: agent("MINE", 5) });
+        expect(((await h.ship("S-1")).nav as Json).systemSymbol).toBe("X1-A");
+        expect(((await h.get("/copy/agent")).body as Json).credits).toBe(1000);
+        expect(h.log.filter((l) => l.includes("another ship or contract"))).toHaveLength(2);
+      });
+
       it("refuel gives fuel, agent and cargo", async () => {
         const before = await loaded();
         await h.apply("POST", "/my/ships/S-1/refuel", { agent: agent("MINE", 900), fuel: fuel(100), cargo: cargo(8, [line("IRON", 8)]), transaction: tx });
