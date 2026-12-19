@@ -13,23 +13,19 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { expectDecodeError, expectJson } from '../harness/expect.ts';
+import { expectDecodeError, expectJson, expectText } from '../harness/expect.ts';
 import type { GatewayReply } from '../harness/stubs.ts';
-import { API, bearer, call, gateway, readerToken, uid, writerToken } from '../harness/world.ts';
+import { API, bearer, call, gateway, uid, writerToken } from '../harness/world.ts';
 import * as p from '../fixtures/payloads.ts';
 import type { Json } from '../fixtures/payloads.ts';
 import type { Route } from '../fixtures/routes.ts';
 import { scriptUpstream, TS_PURCHASE, upstreamRoutes } from '../fixtures/routes.ts';
 
-function authFor(route: Route): { Authorization: string } {
-  return { Authorization: bearer(route.tier === 'write' ? writerToken() : readerToken()) };
-}
-
 function send(route: Route, extraHeaders: Record<string, string> = {}) {
   return call({
     method: route.method,
     path: route.path,
-    headers: { ...authFor(route), ...extraHeaders },
+    headers: { ...authed(), ...extraHeaders },
     body: route.body === undefined ? undefined : JSON.stringify(route.body),
   });
 }
@@ -49,7 +45,6 @@ describe('every upstream route, answered normally', () => {
     });
   }
 
-
   it('accept and fulfill send no body and no Content-Type to the gateway', async () => {
     for (const route of upstreamRoutes(uid('PX')).filter((r) => /\/(accept|fulfill)$/.test(r.id))) {
       gateway.clearScripts();
@@ -64,7 +59,7 @@ describe('every upstream route, answered normally', () => {
     for (const route of upstreamRoutes(uid('PX')).filter((r) => /\/(accept|fulfill)$/.test(r.id))) {
       gateway.clearScripts();
       scriptUpstream(gateway, route);
-      const res = await call({ method: 'POST', path: route.path, headers: authFor(route), body: 'not json at all' });
+      const res = await call({ method: 'POST', path: route.path, headers: authed(), body: 'not json at all' });
       assert.equal(res.status, 200, route.id);
       assert.equal(gateway.requests[0]?.body, '', route.id);
     }
@@ -76,7 +71,7 @@ describe('every upstream route, answered normally', () => {
     const res = await call({
       method: 'POST',
       path: route.path,
-      headers: authFor(route),
+      headers: authed(),
       body: JSON.stringify({ shipType: 'SHIP_PROBE', waypointSymbol: 'X1-W', extra: 'dropped', nested: { a: 1 } }),
     });
     assert.equal(res.status, 200);
@@ -92,7 +87,7 @@ describe('every upstream route, answered normally', () => {
       const res = await call({
         method: 'POST',
         path: route.path,
-        headers: authFor(route),
+        headers: authed(),
         body: JSON.stringify({ symbol: 'FUEL', units: 12, extra: true }),
       });
       assert.equal(res.status, 200);
@@ -101,7 +96,6 @@ describe('every upstream route, answered normally', () => {
       assert.deepEqual(JSON.parse(seen.body), { symbol: 'FUEL', units: 12 });
     });
   }
-
 });
 
 // ---------------------------------------------------------------------------
@@ -363,11 +357,17 @@ describe('times are parsed and written back as RFC 3339', () => {
     expectDecodeError(res, 502);
   });
 
+  it('a zone offset of a day or more is read but cannot be written: 200, application/json, no body', async () => {
+    const res = await accept({ json: p.data(pair(CONTRACT, { ...p.contract('C1'), expiration: '2026-01-02T03:04:05+24:00' })) });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers['content-type'], 'application/json');
+    assert.equal(res.text, '');
+  });
+
   it('a null time is the zero time', async () => {
     const res = await accept({ json: p.data(pair(CONTRACT, { ...p.contract('C1'), expiration: null })) });
     expectJson(res, 200, pair(CONTRACT, { ...p.contract('C1'), expiration: p.ZERO_TIME }));
   });
-
 });
 
 describe('write routes, answered normally', () => {
@@ -450,5 +450,14 @@ describe('the gateway redirects', () => {
     });
     assert.equal(res.status, 200);
     assert.deepEqual(JSON.parse(gateway.requests[1]!.body), { symbol: 'IRON_ORE', units: 2 });
+  });
+
+  it('a redirect loop ends after ten requests as "st-gateway did not answer"', async () => {
+    // 307 keeps the POST, so the loop stays on accept (a 302 would turn it into a GET)
+    gateway.clearScripts();
+    gateway.on('POST', ACCEPT_TARGET, { status: 307, headers: { Location: ACCEPT_TARGET } });
+    const res = await call({ method: 'POST', path: `${API}/contracts/${CONTRACT_ID}/accept`, headers: authed() });
+    expectText(res, 504, 'st-gateway did not answer');
+    assert.equal(gateway.requests.length, 10);
   });
 });

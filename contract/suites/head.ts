@@ -1,5 +1,5 @@
 // HEAD on the GET routes: the same decision as GET, made by the same handler, with
-// the body left off. A HEAD of a proxied route still calls the gateway, with GET.
+// the body left off.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -57,7 +57,6 @@ describe('HEAD answers like GET without a body', () => {
     });
   }
 
-
   it('a validation error has no body either', async () => {
     const get = await call({ path: `${API}/transactions?limit=0` });
     const head = await call({ method: 'HEAD', path: `${API}/transactions?limit=0` });
@@ -76,5 +75,4 @@ describe('HEAD on a route that has no GET', () => {
     }
     assert.deepEqual(center.calls, []);
   });
-
 });

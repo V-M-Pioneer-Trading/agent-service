@@ -88,7 +88,6 @@ describe('what counts as a credential', () => {
     ['two lines, the second empty', ['Bearer abc', '']],
   ];
 
-
   describe('on a public route, none of these is one either: the caller is a visitor', () => {
     for (const [name, value] of NO_CREDENTIAL) {
       it(name, async () => {
@@ -384,7 +383,6 @@ describe('the request to the center', () => {
     assert.equal(new URLSearchParams(c.body).get('token'), token);
   });
 
-
   it('asks once for a write, and not at all for the preflight that precedes it', async () => {
     const sym = uid('ONCE');
     const route = upstreamRoutes(sym).find((r) => r.id === 'POST /ships/{shipSymbol}/sell')!;
@@ -474,7 +472,6 @@ describe('a center that refuses connections', () => {
       await center.restore();
     }
   }
-
 
   it('a write route with a token is a 503', () =>
     refusing(async () => {

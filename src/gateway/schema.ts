@@ -84,8 +84,9 @@ export type Contract = Decoded<typeof contractSchema>;
 // The envelopes SpaceTraders wraps everything in. `meta` is decoded (a malformed one is a 502); only the reconcile's page walks read it (`total`, see shipsPageSchema and contractsPageSchema), the rest is dropped.
 const paginationMeta = struct({ total: int64, page: int64, limit: int64 });
 export const getMyAgentResponse = struct({ data: agentSchema });
-export const getMyShipsResponse = struct({ data: list(shipSchema), meta: paginationMeta });
-export const getMyContractsResponse = struct({ data: list(contractSchema), meta: paginationMeta });
+/** One page of `GET /my/ships` or `GET /my/contracts`: the list may be null; `meta.total` drives the reconcile's walk. */
+export const shipsPageSchema = struct({ data: list(shipSchema), meta: paginationMeta });
+export const contractsPageSchema = struct({ data: list(contractSchema), meta: paginationMeta });
 
 // --- the write routes' results ------------------------------------------------
 
@@ -123,11 +124,7 @@ export const deliveryRequestSchema = struct({ shipSymbol: text, tradeSymbol: tex
 export const purchaseShipRequestSchema = struct({ shipType: text, waypointSymbol: text });
 export const cargoTransactionRequestSchema = struct({ symbol: text, units: int64 });
 
-// --- the pages the reconcile walks, and the parts an action's answer carries (copy/) ---------------------------
-
-/** One page of `GET /my/ships` or `GET /my/contracts`: the list may be null; `meta.total` drives the walk. */
-export const shipsPageSchema = getMyShipsResponse;
-export const contractsPageSchema = getMyContractsResponse;
+// --- the parts an action's answer carries (copy/) ---------------------------
 
 const navSchema = shipSchema.fields.nav;
 const fuelSchema = shipSchema.fields.fuel;

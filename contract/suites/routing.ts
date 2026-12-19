@@ -103,7 +103,6 @@ describe('unknown paths and wrong methods', () => {
     assert.deepEqual(center.calls, []);
   });
 
-
   it('POST /ships/purchase/purchase buys cargo for the ship called "purchase"', async () => {
     gateway.on('POST', '/proxy/my/ships/purchase/purchase', {
       json: p.data(p.marketResult('purchase', 'IRON_ORE', 'PURCHASE', '2026-03-04T05:06:07Z')),

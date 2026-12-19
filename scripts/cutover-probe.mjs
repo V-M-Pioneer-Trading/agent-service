@@ -64,10 +64,10 @@ const FORGED = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJwcm9iZSIsInNjb3Bl
 const PROBE_ID = "PROBE-NOT-A-REAL-ID";
 // The events that mean one automation cycle read agent-service with its machine token, by the mode the
 // autopilot reports (automation-service src/scheduler.ts and src/anomalyScheduler.ts):
-//   shadow: planner_shadow_assignment. runShadowCycle writes one per tick, after GET /ships/{symbol} on
+//   shadow: planner_shadow_assignment. runShadowCycle writes one per tick, after GET /copy/ships/{symbol} on
 //           agent-service.
-//   live:   agent_credits_snapshot (maybeSnapshotCredits: GET /agent on agent-service, every anomaly tick
-//           while armed live) or planner_assignment (assignTarget, after GET /ships/{symbol}; only when the
+//   live:   agent_credits_snapshot (maybeSnapshotCredits: GET /copy/agent on agent-service, every anomaly tick
+//           while armed live) or planner_assignment (assignTarget, after GET /copy/ships/{symbol}; only when the
 //           ship is idle).
 // Each follows an M2M-authenticated read, so the token went through introspection. Shadow writes no
 // agent_credits_snapshot and live no planner_shadow_assignment: only the reported mode's events count.

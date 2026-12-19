@@ -170,6 +170,33 @@ describe("Location is read like Go's url.Parse", () => {
   });
 });
 
+describe("a redirect that is no redirect", () => {
+  const callWith = async (answer: () => Response) => {
+    let calls = 0;
+    const fetchImpl = (() => {
+      calls += 1;
+      return Promise.resolve(answer());
+    }) as unknown as typeof fetch;
+    const outcome = await new GatewayClient("http://gw:3002/proxy", fetchImpl).getMyAgent({ authorization: "Bearer x" }).then(
+      () => "ok",
+      (e: unknown) => (e as Error).message,
+    );
+    return { outcome, calls };
+  };
+
+  it("a 301 without a Location is the answer itself, not followed", async () => {
+    expect(await callWith(() => new Response("{}", { status: 301 }))).toEqual({ outcome: "ok", calls: 1 });
+  });
+
+  it("a 304 with a Location is never followed", async () => {
+    expect(await callWith(() => new Response(null, { status: 304, headers: { Location: "/x" } }))).toEqual({ outcome: "ok", calls: 1 });
+  });
+
+  it("a 300 with a Location is never followed", async () => {
+    expect(await callWith(() => new Response("{}", { status: 300, headers: { Location: "/x" } }))).toEqual({ outcome: "ok", calls: 1 });
+  });
+});
+
 describe("the caller's Authorization never reaches another listener (real fetch, two servers)", () => {
   const servers: http.Server[] = [];
   afterAll(async () => {

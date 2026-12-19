@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 
 import { CORS_HEADERS, expectText, relevantHeaders, TEXT_TYPE } from '../harness/expect.ts';
 import type { GatewayReply } from '../harness/stubs.ts';
-import { bearer, call, gateway, readerToken, uid, writerToken } from '../harness/world.ts';
+import { bearer, call, gateway, uid, writerToken } from '../harness/world.ts';
 import * as p from '../fixtures/payloads.ts';
 import type { Route } from '../fixtures/routes.ts';
 import { acceptRoute, upstreamRoutes } from '../fixtures/routes.ts';
@@ -45,10 +45,6 @@ function loadCases(): FixtureCase[] {
   return cases;
 }
 
-function tokenFor(route: Route): string {
-  return route.tier === 'write' ? writerToken() : readerToken();
-}
-
 async function drive(route: Route, reply: GatewayReply | 'refuse') {
   const first = route.upstream[0]!;
   if (reply === 'refuse') {
@@ -60,7 +56,7 @@ async function drive(route: Route, reply: GatewayReply | 'refuse') {
     return await call({
       method: route.method,
       path: route.path,
-      headers: { Authorization: bearer(tokenFor(route)) },
+      headers: { Authorization: bearer(writerToken()) },
       body: route.body === undefined ? undefined : JSON.stringify(route.body),
     });
   } finally {

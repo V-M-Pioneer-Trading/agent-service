@@ -3,6 +3,7 @@ import request from "supertest";
 import { createExpressAuth } from "@v-m-pioneer-trading/clerk-client";
 import type express from "express";
 import { declaring, routePolicy } from "../auth";
+import { GatewayClient } from "../gateway/client";
 import { createApp } from "../server";
 import { createTestApp, noGateway, noCopy, noHistory, stubCentre, TEST_ORIGIN } from "../testSupport/createTestApp";
 
@@ -68,6 +69,31 @@ describe("the router answers like gorilla/mux", () => {
       expect(corsOf(res.headers)).toEqual([]);
     },
   );
+
+  it.each([
+    "/api/agent/v1/current-agent",
+    "/api/agent/v1/agent",
+    "/api/agent/v1/ships",
+    "/api/agent/v1/ships/X",
+    "/api/agent/v1/contracts",
+    "/api/agent/v1/contracts/X",
+    "/api/agent/v1/ships/purchase",
+  ])("the retired live read GET %s is a 404 for a signed-in session and for an inactive token, and reaches neither st-gateway nor the centre", async (path) => {
+    for (const answer of [{ state: "active", identity: { sub: "u", kind: "operator", scopes: ["fleet:control"] } }, { state: "inactive" }] as const) {
+      let gatewayCalls = 0;
+      const gateway = new GatewayClient("http://gateway.invalid/proxy", () => {
+        gatewayCalls += 1;
+        return Promise.reject(new Error("a retired read must not reach st-gateway"));
+      });
+      const centre = stubCentre(answer);
+      const { app } = createTestApp({ gateway }, centre);
+      const res = await request(app).get(path).set("Authorization", "Bearer a-session");
+      expect(res.status).toBe(404);
+      expect(res.text).toBe("404 page not found\n");
+      expect(gatewayCalls).toBe(0);
+      expect(centre.asked).toEqual([]);
+    }
+  });
 
   it("a wrong method on a route under /api/agent is that same 404, never a 405", async () => {
     const res = await request(app).post("/api/agent/health");

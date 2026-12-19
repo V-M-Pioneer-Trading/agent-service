@@ -129,18 +129,44 @@ describe("the pages the reconcile reads (shipsPageSchema, contractsPageSchema)",
   it.each([
     ["ships", shipsPageSchema],
     ["contracts", contractsPageSchema],
-  ] as const)("%s: order is kept, meta is read and dropped, an empty list is [] and a missing or null one is null", (_name, schema) => {
-    expect(dec(schema, '{"data":[{"id":"a"},{"id":"b"},{"id":"c"}],"meta":{"total":3,"page":1,"limit":20}}').data).toHaveLength(3);
+  ] as const)("%s: order is kept, meta is read and dropped, an empty list is [] and a missing or null one is null", (name, schema) => {
+    const key = name === "ships" ? "symbol" : "id";
+    const page = dec(schema, `{"data":[{"${key}":"a"},{"${key}":"b"},{"${key}":"c"}],"meta":{"total":3,"page":1,"limit":20}}`);
+    expect((page.data as Record<string, unknown>[]).map((item) => item[key])).toEqual(["a", "b", "c"]);
+    expect(page.meta).toEqual({ total: 3n, page: 1n, limit: 20n });
     expect(dec(schema, '{"data":[],"meta":{"total":0,"page":1,"limit":20}}').data).toEqual([]);
     for (const body of ['{"meta":{"total":0}}', '{"data":null}', "{}", "", "null"]) expect(dec(schema, body).data).toBeNull();
   });
   it.each([
     ["ships", shipsPageSchema],
     ["contracts", contractsPageSchema],
-  ] as const)("%s: a null element is a zero element", (_name, schema) => {
+  ] as const)("%s: a null element is a zero element", (name, schema) => {
+    const zero =
+      name === "ships"
+        ? {
+            symbol: "",
+            registration: { name: "", factionSymbol: "", role: "" },
+            nav: { systemSymbol: "", waypointSymbol: "", status: "", flightMode: "" },
+            crew: { current: 0n, required: 0n, capacity: 0n, rotation: "", morale: 0n, wages: 0n },
+            cargo: { capacity: 0n, units: 0n, inventory: null },
+            fuel: { current: 0n, capacity: 0n, consumed: { amount: 0n, timestamp: ZERO_TIME } },
+            modules: null,
+            mounts: null,
+          }
+        : {
+            id: "",
+            factionSymbol: "",
+            type: "",
+            terms: { deadline: ZERO_TIME, payment: { onAccepted: 0n, onFulfilled: 0n }, deliver: null },
+            accepted: false,
+            fulfilled: false,
+            expiration: ZERO_TIME,
+            deadlineToAccept: ZERO_TIME,
+          };
     const page = dec(schema, '{"data":[null,{}]}');
     expect(page.data).toHaveLength(2);
-    expect(page.data?.[0]).toEqual(page.data?.[1]);
+    expect(page.data?.[0]).toMatchObject(zero);
+    expect(page.data?.[1]).toMatchObject(zero);
   });
   it.each([
     ["ships", shipsPageSchema],
@@ -148,6 +174,12 @@ describe("the pages the reconcile reads (shipsPageSchema, contractsPageSchema)",
   ] as const)("%s: a data member that is not a list, and a malformed meta, are errors", (_name, schema) => {
     for (const body of ['{"data":{}}', '{"data":[1]}', '{"data":[],"meta":{"total":"x"}}', '{"data":[],"meta":[]}']) {
       expect(() => dec(schema, body)).toThrow(DecodeError);
+    }
+  });
+  it("a string where the fraction belongs is still an error, for frame, reactor and engine", () => {
+    for (const part of ["frame", "reactor", "engine"]) {
+      expect(() => dec(shipsPageSchema, `{"data":[{"${part}":{"condition":"0.999"}}]}`)).toThrow(DecodeError);
+      expect(() => dec(shipsPageSchema, `{"data":[{"${part}":{"integrity":"0.5"}}]}`)).toThrow(DecodeError);
     }
   });
   it("every time in a ship is treated alike: normalised, the offset kept", () => {

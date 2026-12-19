@@ -110,10 +110,9 @@ contract.test.ts` runs exactly them.
 
 ## Coverage
 
-Every route of the original Go service's `src/api/routes.go` (deleted in agent-service#38; the TypeScript service has the same table):
+Every route of the original Go service's `src/api/routes.go` (deleted in agent-service#38) that the TypeScript service still serves; the six live reads (`GET /api/agent/v1/{current-agent, agent, ships, ships/{symbol}, contracts, contracts/{id}}`) were retired in meta#306:
 
 * `GET /health`, `GET /api/agent/health`, `GET /api/agent/swagger/`
-
 * `POST /api/agent/v1/{contracts/{id}/accept, contracts/{id}/fulfill, ships/purchase, ships/{symbol}/purchase, ships/{symbol}/sell, contracts/{id}/deliveries}`
 * `GET /api/agent/v1/{contracts/{id}/deliveries, transactions}`
 
