@@ -35,29 +35,19 @@ import {
   fulfillContractResponse,
   getMyAgentResponse,
   contractsPageSchema,
-  getMyContractResponse,
-  getMyContractsResponse,
-  getMyShipResponse,
-  getMyShipsResponse,
   marketTransactionResponse,
   purchaseShipResponse,
   shipsPageSchema,
   type Agent,
-  type Contract,
   type ContractAndAgent,
   type MarketTransactionResult,
   type PurchaseShipResult,
-  type Ship,
 } from "./schema";
 import { pathEscape } from "../http/muxCompat";
 import { stringifyJson } from "./json";
 
 /** Go's http.Client stops after ten requests. */
 export const MAX_REQUESTS = 10;
-/** The most contracts one `GET /my/contracts` page may hold: the SpaceTraders spec's maximum `limit`. */
-const CONTRACTS_PAGE_SIZE = 20;
-/** The most pages `getMyContracts` reads after the bare one (1000 contracts): an upstream that ignores `page` or over-reports its total cannot spend the rate budget without end. */
-const MAX_CONTRACT_PAGES = 50;
 const FOLLOWED = new Set([301, 302, 303, 307, 308]);
 
 export type ShipsPage = Decoded<typeof shipsPageSchema>;
@@ -91,40 +81,6 @@ export class GatewayClient {
     return (await this.request("GET", "/my/agent", caller, getMyAgentResponse)).data;
   }
 
-  async getMyShips(caller: Caller): Promise<Ship[] | null> {
-    return (await this.request("GET", "/my/ships", caller, getMyShipsResponse)).data;
-  }
-
-  /** `symbol` is the path segment as the router decoded it: bytes, not necessarily UTF-8. */
-  async getMyShip(caller: Caller, symbol: Uint8Array): Promise<Ship> {
-    return (await this.request("GET", `/my/ships/${pathEscape(symbol)}`, caller, getMyShipResponse)).data;
-  }
-
-  /**
-   * Every contract of the agent: SpaceTraders pages this route (default 10 per page), so a bare read holds only the first ten.
-   * The bare read stays the first request; only when its `meta.total` says there is more, the pages are read again at the
-   * largest size until as many contracts are collected as the latest page's total, or a page comes back empty. A failing
-   * page is the answer, as a single read would be (no partial list). Still short of the total after MAX_CONTRACT_PAGES pages
-   * is a 502, never a partial list. A later page with no data, or with no `meta` (total 0), ends the list as it stands.
-   * shortcut: contracts offered between two page reads may shift one contract across a boundary, shown twice or not at all;
-   * not deduplicated, because contracts with no id are separate items. Upgrade when a consumer needs each contract exactly
-   * once or a duplicate is reported: then dedupe by id, keeping the empty id out of it.
-   */
-  async getMyContracts(caller: Caller): Promise<Contract[] | null> {
-    const first = await this.request("GET", "/my/contracts", caller, getMyContractsResponse);
-    if (first.data === null || first.meta.total <= BigInt(first.data.length)) return first.data;
-    const all: Contract[] = [];
-    let total = first.meta.total;
-    for (let page = 1; BigInt(all.length) < total; page++) {
-      if (page > MAX_CONTRACT_PAGES) throw new UnreadableAnswer(`contracts still short of ${String(total)} after ${String(MAX_CONTRACT_PAGES)} pages`);
-      const next = await this.request("GET", `/my/contracts?page=${String(page)}&limit=${String(CONTRACTS_PAGE_SIZE)}`, caller, getMyContractsResponse);
-      if (next.data === null || next.data.length === 0) break;
-      all.push(...next.data);
-      total = next.meta.total;
-    }
-    return all;
-  }
-
   /**
    * One page of ships, for the reconcile's walk (copy/reconcile.ts) and nothing else: no page cap lives here, the walk
    * ends itself (dedupe by id, a page with nothing new, the total).
@@ -136,10 +92,6 @@ export class GatewayClient {
   /** One page of contracts, like `getMyShipsPage`. */
   async getMyContractsPage(caller: Caller, page: number, limit: number): Promise<ContractsPage> {
     return (await this.request("GET", `/my/contracts?page=${String(page)}&limit=${String(limit)}`, caller, contractsPageSchema));
-  }
-
-  async getMyContract(caller: Caller, id: Uint8Array): Promise<Contract> {
-    return (await this.request("GET", `/my/contracts/${pathEscape(id)}`, caller, getMyContractResponse)).data;
   }
 
   /** accept-contract: no body. `id` is the path segment as the router decoded it. */

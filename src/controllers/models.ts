@@ -247,13 +247,6 @@ export interface Contract {
   deadlineToAccept: string;
 }
 
-/** Agent, ships and contracts in one answer. */
-export interface CurrentAgent {
-  agent: Agent;
-  ships: Ship[] | null;
-  contracts: Contract[] | null;
-}
-
 /** accept-contract and fulfill-contract answer the same shape. */
 export interface ContractAndAgent {
   agent: Agent;

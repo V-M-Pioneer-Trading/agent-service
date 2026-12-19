@@ -13,7 +13,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { expectDecodeError, expectJson, expectText } from '../harness/expect.ts';
+import { expectDecodeError, expectJson } from '../harness/expect.ts';
 import type { GatewayReply } from '../harness/stubs.ts';
 import { API, bearer, call, gateway, readerToken, uid, writerToken } from '../harness/world.ts';
 import * as p from '../fixtures/payloads.ts';
@@ -49,17 +49,6 @@ describe('every upstream route, answered normally', () => {
     });
   }
 
-  it('GET routes send no body and no Content-Type to the gateway', async () => {
-    for (const route of upstreamRoutes(uid('PX')).filter((r) => r.method === 'GET')) {
-      gateway.clearScripts();
-      scriptUpstream(gateway, route);
-      await send(route);
-      for (const seen of gateway.requests) {
-        assert.equal(seen.body, '', route.id);
-        assert.equal(seen.headers['content-type'], undefined, route.id);
-      }
-    }
-  });
 
   it('accept and fulfill send no body and no Content-Type to the gateway', async () => {
     for (const route of upstreamRoutes(uid('PX')).filter((r) => /\/(accept|fulfill)$/.test(r.id))) {
@@ -113,33 +102,6 @@ describe('every upstream route, answered normally', () => {
     });
   }
 
-  it('GET /current-agent calls agent, ships, contracts, one after the other, and stops at the first failure', async () => {
-    const route = upstreamRoutes(uid('PX')).find((r) => r.id === 'GET /current-agent')!;
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-    gateway.on('GET', '/proxy/my/ships', { status: 500, json: { error: { message: 'boom' } } });
-    const res = await send(route);
-    expectText(res, 500, 'boom');
-    assert.deepEqual(
-      gateway.requests.map((r) => `${r.method} ${r.url}`),
-      ['GET /proxy/my/agent', 'GET /proxy/my/ships'],
-    );
-  });
-
-  it('GET /current-agent fails on the first call without making the others', async () => {
-    const route = upstreamRoutes(uid('PX')).find((r) => r.id === 'GET /current-agent')!;
-    gateway.on('GET', '/proxy/my/agent', { status: 418, json: { error: { message: 'teapot' } } });
-    expectText(await send(route), 418, 'teapot');
-    assert.equal(gateway.requests.length, 1);
-  });
-
-  it('GET /current-agent fails on the last call after making all three', async () => {
-    const route = upstreamRoutes(uid('PX')).find((r) => r.id === 'GET /current-agent')!;
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-    gateway.on('GET', '/proxy/my/ships', { json: p.listOf([]) });
-    gateway.on('GET', '/proxy/my/contracts', { status: 409, json: { error: { message: 'cooldown' } } });
-    expectText(await send(route), 409, 'cooldown');
-    assert.equal(gateway.requests.length, 3);
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -408,89 +370,6 @@ describe('times are parsed and written back as RFC 3339', () => {
 
 });
 
-describe('lists', () => {
-  const lists = [
-    { name: 'ships', path: `${API}/ships`, target: '/proxy/my/ships', item: p.ship('L1'), zero: p.zeroShip, wrapper: 'GetMyShipsResponse' },
-    {
-      name: 'contracts',
-      path: `${API}/contracts`,
-      target: '/proxy/my/contracts',
-      item: p.contract('L1'),
-      zero: p.zeroContract,
-    },
-  ];
-
-  for (const list of lists) {
-    describe(list.name, () => {
-      async function get(reply: GatewayReply) {
-        gateway.clearScripts();
-        gateway.on('GET', list.target, reply);
-        return call({ path: list.path, headers: authed() });
-      }
-
-      it('keeps the order and drops the meta', async () => {
-        const items = ['a', 'b', 'c'].map((id) => (list.name === 'ships' ? p.ship(id) : p.contract(id)));
-        const res = await get({ json: { data: items, meta: { total: 3, page: 1, limit: 20 } } });
-        expectJson(res, 200, items);
-      });
-
-      it('an empty list is [], not null', async () => {
-        expectJson(await get({ json: { data: [], meta: { total: 0, page: 1, limit: 20 } } }), 200, []);
-      });
-
-      it('a missing or null data member is null, not []', async () => {
-        expectJson(await get({ json: { meta: { total: 0 } } }), 200, null);
-        expectJson(await get({ json: { data: null } }), 200, null);
-        expectJson(await get({ json: {} }), 200, null);
-        expectJson(await get({ raw: '' }), 200, null);
-        expectJson(await get({ raw: 'null' }), 200, null);
-        expectJson(await get({ status: 204, raw: '' }), 200, null);
-      });
-
-      it('a null element is a zero element', async () => {
-        expectJson(await get({ json: { data: [null, {}] } }), 200, [list.zero, list.zero]);
-      });
-
-      it('a data member that is not a list is a 502', async () => {
-        expectDecodeError(await get({ raw: '{"data":{}}' }), 502);
-        expectDecodeError(await get({ raw: '{"data":[1]}' }), 502);
-      });
-
-      it('a malformed meta is a 502 even though it is dropped', async () => {
-        expectDecodeError(await get({ raw: '{"data":[],"meta":{"total":"x"}}' }), 502);
-      });
-
-      it('a meta of the wrong shape is a 502', async () => {
-        expectDecodeError(await get({ raw: '{"data":[],"meta":[]}' }), 502);
-      });
-    });
-  }
-});
-
-describe('/current-agent', () => {
-  const sym = 'CA1';
-  const route = () => upstreamRoutes(sym).find((r) => r.id === 'GET /current-agent')!;
-
-  it('bundles agent, ships and contracts', async () => {
-    scriptUpstream(gateway, route());
-    expectJson(await send(route()), 200, { agent: p.agent(), ships: [p.ship(sym)], contracts: [p.contract(sym)] });
-  });
-
-  it('empty and missing lists are [] and null, member by member', async () => {
-    gateway.on('GET', '/proxy/my/agent', { json: { data: {} } });
-    gateway.on('GET', '/proxy/my/ships', { json: { data: [] } });
-    gateway.on('GET', '/proxy/my/contracts', { json: {} });
-    expectJson(await send(route()), 200, { agent: p.zeroAgent, ships: [], contracts: null });
-  });
-
-  it('an undecodable third answer discards the first two: 502', async () => {
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-    gateway.on('GET', '/proxy/my/ships', { json: p.listOf([]) });
-    gateway.on('GET', '/proxy/my/contracts', { raw: '<html>' });
-    expectDecodeError(await send(route()), 502);
-  });
-});
-
 describe('write routes, answered normally', () => {
   it('purchase-ship relays the gateway\'s answer with the timestamps normalised', async () => {
     const sym = uid('PS');
@@ -558,15 +437,6 @@ describe('the gateway redirects', () => {
   // The HTTP client follows redirects (at most ten), carrying the caller's
   // Authorization header along to the same host. A port built on a different
   // client has to do the same, or stop where Go stops.
-  it('a GET redirect is followed, with the Authorization header', async () => {
-    gateway.on('GET', '/proxy/my/agent', { status: 302, headers: { Location: '/proxy/moved/agent' } });
-    gateway.on('GET', '/proxy/moved/agent', { json: p.data(p.agent()) });
-    const token = readerToken();
-    const res = await call({ path: `${API}/agent`, headers: { Authorization: bearer(token) } });
-    expectJson(res, 200, p.agent());
-    assert.equal(gateway.requests.length, 2);
-    assert.equal(gateway.requests[1]?.headers['authorization'], bearer(token));
-  });
 
   it('a 307 redirect of a POST is followed with its body', async () => {
     const sym = uid('RD');
@@ -580,12 +450,5 @@ describe('the gateway redirects', () => {
     });
     assert.equal(res.status, 200);
     assert.deepEqual(JSON.parse(gateway.requests[1]!.body), { symbol: 'IRON_ORE', units: 2 });
-  });
-
-  it('a redirect loop ends after ten requests as "st-gateway did not answer"', async () => {
-    gateway.on('GET', '/proxy/my/agent', { status: 302, headers: { Location: '/proxy/my/agent' } });
-    const res = await call({ path: `${API}/agent`, headers: authed() });
-    expectText(res, 504, 'st-gateway did not answer');
-    assert.equal(gateway.requests.length, 10);
   });
 });

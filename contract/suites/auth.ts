@@ -20,7 +20,7 @@ function bodyOf(route: { body?: unknown }): string | undefined {
 
 describe('tiers, per route', () => {
   const sym = 'AUTH-SYM';
-  const routes = [...upstreamRoutes(sym), ...localRoutes(sym)].filter((r) => r.tier === 'read' || r.tier === 'write');
+  const routes = [...upstreamRoutes(sym), ...localRoutes(sym)].filter((r) => r.tier === 'write');
 
   for (const r of routes) {
     describe(r.id, () => {
@@ -56,34 +56,19 @@ describe('tiers, per route', () => {
         assert.deepEqual(gateway.requests, []);
       });
 
-      if (r.tier === 'write') {
-        it('a valid session without fleet:control: 403, before the body is read', async () => {
-          for (const body of [bodyOf(r), 'not json', '{']) {
-            const token = tokenFor({ kind: 'active', scope: 'fleet:read other' });
-            const res = await call({ method: r.method, path: r.path, headers: { Authorization: bearer(token) }, body });
-            expectAuthError(res, 403, MSG.missingScope);
-          }
-          assert.deepEqual(gateway.requests, []);
-        });
+      it('a valid session without fleet:control: 403, before the body is read', async () => {
+        for (const body of [bodyOf(r), 'not json', '{']) {
+          const token = tokenFor({ kind: 'active', scope: 'fleet:read other' });
+          const res = await call({ method: r.method, path: r.path, headers: { Authorization: bearer(token) }, body });
+          expectAuthError(res, 403, MSG.missingScope);
+        }
+        assert.deepEqual(gateway.requests, []);
+      });
 
-        it('an invalid body without a session is a 401, not a 400', async () => {
-          const res = await call({ method: r.method, path: r.path, body: 'not json' });
-          expectAuthError(res, 401, MSG.missingToken);
-        });
-      } else {
-        it('a session with no scopes at all is enough', async () => {
-          scriptUpstream(gateway, r);
-          const res = await call({ method: r.method, path: r.path, headers: { Authorization: bearer(readerToken()) } });
-          assert.equal(res.status, 200);
-        });
-
-        it('a session with unrelated scopes is enough', async () => {
-          scriptUpstream(gateway, r);
-          const token = tokenFor({ kind: 'active', scope: 'something:else' });
-          const res = await call({ method: r.method, path: r.path, headers: { Authorization: bearer(token) } });
-          assert.equal(res.status, 200);
-        });
-      }
+      it('an invalid body without a session is a 401, not a 400', async () => {
+        const res = await call({ method: r.method, path: r.path, body: 'not json' });
+        expectAuthError(res, 401, MSG.missingToken);
+      });
     });
   }
 });
@@ -103,15 +88,6 @@ describe('what counts as a credential', () => {
     ['two lines, the second empty', ['Bearer abc', '']],
   ];
 
-  describe('on a read route, none of these is one (401 without asking the center)', () => {
-    for (const [name, value] of NO_CREDENTIAL) {
-      it(name, async () => {
-        const res = await call({ path: `${API}/agent`, headers: { Authorization: value } });
-        expectAuthError(res, 401, MSG.missingToken);
-        assert.deepEqual(center.calls, []);
-      });
-    }
-  });
 
   describe('on a public route, none of these is one either: the caller is a visitor', () => {
     for (const [name, value] of NO_CREDENTIAL) {
@@ -408,15 +384,6 @@ describe('the request to the center', () => {
     assert.equal(new URLSearchParams(c.body).get('token'), token);
   });
 
-  it('asks once for /current-agent, which calls the gateway three times', async () => {
-    const token = readerToken();
-    const route = upstreamRoutes('CUR').find((r) => r.id === 'GET /current-agent')!;
-    scriptUpstream(gateway, route);
-    const res = await call({ path: route.path, headers: { Authorization: bearer(token) } });
-    assert.equal(res.status, 200);
-    assert.equal(center.calls.length, 1);
-    assert.equal(gateway.requests.length, 3);
-  });
 
   it('asks once for a write, and not at all for the preflight that precedes it', async () => {
     const sym = uid('ONCE');
@@ -508,12 +475,6 @@ describe('a center that refuses connections', () => {
     }
   }
 
-  it('a read route with a token is a 503', () =>
-    refusing(async () => {
-      const res = await call({ path: `${API}/agent`, headers: { Authorization: bearer(readerToken()) } });
-      expectAuthError(res, 503, MSG.centerUnavailable);
-      assert.deepEqual(gateway.requests, []);
-    }));
 
   it('a write route with a token is a 503', () =>
     refusing(async () => {

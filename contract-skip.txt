@@ -4,6 +4,8 @@
 # One JavaScript regular expression per line, handed to `node --test --test-skip-pattern`, matched against the
 # test's name with its enclosing describe names in front, joined by single spaces; blank lines and lines
 # starting with "#" are ignored. This file stays empty: never add a line for a case that fails (a red case
-# must mean a defect), and never edit contract/ to make the port pass.
+# must mean a defect), and never edit contract/ to make the port pass. (One exception, meta#306: the
+# cases of the six retired live reads left contract/ with their routes, and the cases that used them
+# as a vehicle moved to POST /contracts/{id}/accept and GET /transactions.)
 #
 # scripts/run-contract.cjs refuses a run whose number of tests does not match contract-skip.expected.

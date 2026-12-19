@@ -152,7 +152,7 @@ Check it is alive, then call a real route:
 
 ```bash
 curl localhost:8080/health
-curl localhost:8080/api/agent/v1/agent \
+curl localhost:8080/api/agent/v1/copy/agent \
   -H "Authorization: Bearer <clerk-session-jwt>"
 ```
 

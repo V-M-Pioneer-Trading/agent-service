@@ -93,9 +93,8 @@ describe('unknown paths and wrong methods', () => {
       const path = r.path.split('?')[0] as string;
       if (!path.startsWith('/api/agent/') || path.startsWith('/api/agent/swagger')) continue; // swagger: operational.ts
       const wrong = ['PUT', 'DELETE', 'PATCH'];
-      // The other of GET and POST, unless the path has both (deliveries) or the
-      // other one is a different route (GET /ships/purchase is a ship).
-      if (!path.endsWith('/deliveries') && r.id !== 'POST /ships/purchase') wrong.push(r.method === 'GET' ? 'POST' : 'GET');
+      // The other of GET and POST, unless the path has both (deliveries).
+      if (!path.endsWith('/deliveries')) wrong.push(r.method === 'GET' ? 'POST' : 'GET');
       for (const method of wrong) {
         const res = await call({ method, path, headers: { Authorization: bearer(token) }, body: method === 'GET' ? undefined : '{}' });
         expectNotFound(res);
@@ -104,11 +103,6 @@ describe('unknown paths and wrong methods', () => {
     assert.deepEqual(center.calls, []);
   });
 
-  it('GET /ships/purchase is the ship called "purchase", not the purchase route', async () => {
-    gateway.on('GET', '/proxy/my/ships/purchase', { json: p.data(p.ship('purchase')) });
-    const res = await call({ path: `${API}/ships/purchase`, headers: { Authorization: bearer(readerToken()) } });
-    expectJson(res, 200, p.ship('purchase'));
-  });
 
   it('POST /ships/purchase/purchase buys cargo for the ship called "purchase"', async () => {
     gateway.on('POST', '/proxy/my/ships/purchase/purchase', {
@@ -245,12 +239,6 @@ describe('percent-decoding', () => {
   ];
 
   for (const [sent, upstream] of segments) {
-    it(`GET /ships/${sent} asks the gateway for /my/ships/${upstream}`, async () => {
-      gateway.on('GET', `/proxy/my/ships/${upstream}`, { json: p.data(p.ship('X')) });
-      const res = await call({ path: `${API}/ships/${sent}`, headers: { Authorization: bearer(readerToken()) } });
-      expectJson(res, 200, p.ship('X'));
-      assert.equal(gateway.requests.length, 1);
-    });
 
     it(`POST /contracts/${sent}/accept asks the gateway for /my/contracts/${upstream}/accept`, async () => {
       gateway.on('POST', `/proxy/my/contracts/${upstream}/accept`, { json: p.data(p.contractAndAgent('X', true)) });

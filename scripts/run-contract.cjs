@@ -3,7 +3,8 @@
 //
 //   node scripts/run-contract.cjs     (from the repository root, after `npm run build`)
 //
-// The suite is not modified and no case is removed from the run. Every leaf test's
+// No case is removed from the run (contract/ itself lost the cases of the six retired live
+// reads, meta#306). Every leaf test's
 // full name (describe names and test name, joined by single spaces, which is what
 // `node --test --test-skip-pattern` matches) is compared with the skip patterns:
 //

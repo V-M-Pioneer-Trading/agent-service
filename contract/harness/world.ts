@@ -27,7 +27,7 @@ export const API = '/api/agent/v1';
 
 // ------------------------------------------------------------------ identity
 
-/** A session with no scopes, the lowest credential the read tier accepts. */
+/** A session with no scopes, the lowest credential a public read accepts (and the one a write refuses with a 403). */
 export function readerToken(): string {
   return center.token({ kind: 'active' }, 'reader');
 }

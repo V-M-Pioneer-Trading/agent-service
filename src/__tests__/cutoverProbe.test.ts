@@ -55,7 +55,7 @@ function stub(quirk: Quirk): Promise<http.Server> {
       if (url.searchParams.get("type") === "NOPE") text(400, "type must be one of: PURCHASE"); else json(200, []); return;
     }
     if (/^\/api\/agent\/v1\/contracts\/[^/]+\/deliveries$/.test(p) && req.method === "GET") { json(200, []); return; }
-    if (/^\/api\/agent\/v1\/(current-agent|agent|ships|contracts)$/.test(p)) { if (who === "none" || who === "bad") refuse(); else json(200, p.endsWith("current-agent") ? { agent: {} } : []); return; }
+
     if (req.method === "POST" && p.startsWith("/api/agent/v1/")) {
       if (who === "none" || who === "bad") { refuse(); return; }
       if (who === "noscope") { json(403, { error: { message: "missing scope" } }); return; }

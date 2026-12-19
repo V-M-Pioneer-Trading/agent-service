@@ -7,7 +7,7 @@ import { API } from '../harness/world.ts';
 import * as p from './payloads.ts';
 import type { Json } from './payloads.ts';
 
-export type Tier = 'read' | 'write' | 'public' | 'ignore';
+export type Tier = 'write' | 'public' | 'ignore';
 
 export interface UpstreamCall {
   method: string;
@@ -33,61 +33,7 @@ export const TS_PURCHASE = '2026-03-04T05:06:07Z';
 
 /** The routes that call st-gateway, built for one unique symbol. */
 export function upstreamRoutes(sym: string): Route[] {
-  const ship = p.ship(sym);
-  const contract = p.contract(sym);
   return [
-    {
-      id: 'GET /agent',
-      tier: 'read',
-      method: 'GET',
-      path: `${API}/agent`,
-      upstream: [{ method: 'GET', target: '/proxy/my/agent', reply: { json: p.data(p.agent()) } }],
-      expected: p.agent(),
-    },
-    {
-      id: 'GET /ships',
-      tier: 'read',
-      method: 'GET',
-      path: `${API}/ships`,
-      upstream: [{ method: 'GET', target: '/proxy/my/ships', reply: { json: p.listOf([ship]) } }],
-      expected: [ship],
-    },
-    {
-      id: 'GET /ships/{shipSymbol}',
-      tier: 'read',
-      method: 'GET',
-      path: `${API}/ships/${sym}`,
-      upstream: [{ method: 'GET', target: `/proxy/my/ships/${sym}`, reply: { json: p.data(ship) } }],
-      expected: ship,
-    },
-    {
-      id: 'GET /contracts',
-      tier: 'read',
-      method: 'GET',
-      path: `${API}/contracts`,
-      upstream: [{ method: 'GET', target: '/proxy/my/contracts', reply: { json: p.listOf([contract]) } }],
-      expected: [contract],
-    },
-    {
-      id: 'GET /contracts/{contractId}',
-      tier: 'read',
-      method: 'GET',
-      path: `${API}/contracts/${sym}`,
-      upstream: [{ method: 'GET', target: `/proxy/my/contracts/${sym}`, reply: { json: p.data(contract) } }],
-      expected: contract,
-    },
-    {
-      id: 'GET /current-agent',
-      tier: 'read',
-      method: 'GET',
-      path: `${API}/current-agent`,
-      upstream: [
-        { method: 'GET', target: '/proxy/my/agent', reply: { json: p.data(p.agent()) } },
-        { method: 'GET', target: '/proxy/my/ships', reply: { json: p.listOf([ship]) } },
-        { method: 'GET', target: '/proxy/my/contracts', reply: { json: p.listOf([contract]) } },
-      ],
-      expected: { agent: p.agent(), ships: [ship], contracts: [contract] },
-    },
     {
       id: 'POST /contracts/{contractId}/accept',
       tier: 'write',
