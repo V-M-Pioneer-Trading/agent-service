@@ -64,7 +64,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   the URL actually fetched say it may. `location.ts` reads a `Location` like Go's `url.Parse` and hands
   fetch a URL assembled from the parts (`scheme://host/path?query`), never the reference itself, because
   WHATWG reads several of them differently. A caller who hangs up cancels the call (`CallerGone`: nothing
-  is answered or logged as a gateway failure) and `/current-agent` makes no further calls. Answers are
+  is answered or logged as a gateway failure) and a reconcile walk makes no further calls. Answers are
   decoded by `gateway/decode.ts` (schemas in `gateway/schema.ts`) on top of the lossless parser
   `gateway/json.ts`: int64 is bigint, a missing list is null, names fold like Go's. What the SpaceTraders spec
   types as `number` (a ship component's `condition`/`integrity`, 0..1) is `float64`, a JavaScript number
@@ -73,17 +73,16 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   Authorization, and a hop from https to http never carries it. Times follow Go 1.25's lenient
   `time.Parse` (see `decode.ts`); an offset of a day or more is read but unencodable, and the answer is
   200 with an empty body (`UnencodableTime`). Known redirect deviations are listed in the contract README.
-* **`getMyContracts` follows the upstream pages** (`GET /contracts` and the contracts of `/current-agent`): a bare
-  `GET /my/contracts` first, then `?page=k&limit=20` from k=1 while its `meta.total` exceeds what was collected (the latest page's total counts), ending early at a page with no data or no `meta`. Still short after 50 pages (`MAX_CONTRACT_PAGES`) is a 502, never a partial list. The bare
-  request stays bare because `contract/` and `reads.test.ts` key on the exact target. A failing page is the whole answer;
-  `CallerGone` stops the walk. `getMyShips` is not paged (meta#241).
+* **The game is read only by `POST /copy/reconcile`** (`getMyAgent`, `getMyShipsPage`, `getMyContractsPage`). The six live read
+  routes (`current-agent`, `agent`, `ships`, `ships/{s}`, `contracts`, `contracts/{id}`) were retired in meta#306: they are 404 like any
+  unrouted path. Never add a route that reads the game for a caller; readers read `/copy/...`.
 * **The stored copy** (`src/copy/`, meta#297): game data kept on our side, read through `GET /copy/...` (never a call to the game),
   kept current by `apply` (one path table, `ACTIONS`, for every action family; `POST /copy/apply` for fleet-service's answers, and the
   accept, fulfil, purchase ship and trade routes call it in process after the history write, never failing the action) and corrected by
   `reconcile` (single flight; walk at `limit=20` with no page cap, ended by dedupe, a page with nothing new and the total; one transaction, on
   one in-process mutex shared with `apply`). Rows are `doc` LONGTEXT written by `stringifyJson` and read through the decoder, never a JSON
   column. **This service never starts a reconcile by itself** (no boot call, no timer): the contract harness fails on unscripted gateway
-  calls, and the trigger lives in automation-service. The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); the six live reads are unchanged (`session`). Differences follow spec gate item 5 (`copy/reconcile.ts`
+  calls, and the trigger lives in automation-service. The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); no route is `session` since meta#306 retired the live reads (the tier stays in `declaring`). Differences follow spec gate item 5 (`copy/reconcile.ts`
   `shipFields`, `contractFields`); time-moved values are worked out at read (`copy/read.ts` `shipAt`). The tables are additive; before rolling
   forward after a rollback, truncate all five (README).
 * **Controllers** write their answers themselves (`controllers/support.ts`): tsoa would 204 a null list and
@@ -221,7 +220,7 @@ Changing any of these breaks a known consumer.
 | `Authorization` forwarded verbatim to st-gateway | st-gateway's priority derivation | A human session lands in the interactive lane; a machine token in background |
 | `fleet:control` scope string | Clerk session config, fleet-service | |
 | `SHIP_PURCHASE`, `PURCHASE`, `SELL` | anything reading `GET /transactions` | Also the `?type=` filter's accepted values |
-| JSON field names of transactions, deliveries and the current-agent bundle | command-interface | |
+| JSON field names of transactions, deliveries and the stored-copy reads | command-interface, automation-service | |
 | `{"error":{"message":…}}` auth envelope | shared with automation-service / fleet-service | |
 | `POST /contracts/{id}/deliveries` request body | fleet-service | `{shipSymbol, tradeSymbol, units}`; needs `fleet:control` since meta#71 |
 | `AUTH_INTROSPECTION_URL`, `AUTH_INTROSPECTION_SECRET`, `X-Introspection-Secret` | infrastructure `agent-service/main.tf`, meta compose, auth-service | Names fixed by `meta/fixtures/introspection.json` |
