@@ -170,6 +170,33 @@ describe("Location is read like Go's url.Parse", () => {
   });
 });
 
+describe("a redirect that is no redirect", () => {
+  const callWith = async (answer: () => Response) => {
+    let calls = 0;
+    const fetchImpl = (() => {
+      calls += 1;
+      return Promise.resolve(answer());
+    }) as unknown as typeof fetch;
+    const outcome = await new GatewayClient("http://gw:3002/proxy", fetchImpl).getMyAgent({ authorization: "Bearer x" }).then(
+      () => "ok",
+      (e: unknown) => (e as Error).message,
+    );
+    return { outcome, calls };
+  };
+
+  it("a 301 without a Location is the answer itself, not followed", async () => {
+    expect(await callWith(() => new Response("{}", { status: 301 }))).toEqual({ outcome: "ok", calls: 1 });
+  });
+
+  it("a 304 with a Location is never followed", async () => {
+    expect(await callWith(() => new Response(null, { status: 304, headers: { Location: "/x" } }))).toEqual({ outcome: "ok", calls: 1 });
+  });
+
+  it("a 300 with a Location is never followed", async () => {
+    expect(await callWith(() => new Response("{}", { status: 300, headers: { Location: "/x" } }))).toEqual({ outcome: "ok", calls: 1 });
+  });
+});
+
 describe("the caller's Authorization never reaches another listener (real fetch, two servers)", () => {
   const servers: http.Server[] = [];
   afterAll(async () => {
@@ -247,37 +274,7 @@ describe("a caller who hangs up", () => {
   it("one that has already gone is just as gone", async () => {
     const gone = new AbortController();
     gone.abort();
-    await expect(new GatewayClient("http://gw/proxy", abortable).getMyShips({ authorization: "", signal: gone.signal })).rejects.toBeInstanceOf(CallerGone);
-  });
-});
-
-describe("getMyContracts walking the pages", () => {
-  const contracts = (total: number, count: number) => new Response(JSON.stringify({ data: Array.from({ length: count }, (_, k) => ({ id: `C${String(k)}` })), meta: { total } }));
-  /** Answers the bare read and page 1; page 2 is `onPage2`. Records every target. */
-  const walker = (onPage2: () => Promise<Response>) => {
-    const urls: string[] = [];
-    const fetchImpl = ((url: URL) => {
-      urls.push(String(url));
-      if (String(url).endsWith("page=2&limit=20")) return onPage2();
-      return Promise.resolve(contracts(45, String(url).endsWith("page=1&limit=20") ? 20 : 10));
-    }) as unknown as typeof fetch;
-    return { urls, fetchImpl };
-  };
-
-  it("a caller who hangs up during the walk stops it: CallerGone, and page 3 is never asked", async () => {
-    const gone = new AbortController();
-    const { urls, fetchImpl } = walker(() => {
-      gone.abort();
-      return Promise.reject(new Error("aborted"));
-    });
-    await expect(new GatewayClient("http://gw/proxy", fetchImpl).getMyContracts({ authorization: "", signal: gone.signal })).rejects.toBeInstanceOf(CallerGone);
-    expect(urls.map((u) => u.slice("http://gw/proxy".length))).toEqual(["/my/contracts", "/my/contracts?page=1&limit=20", "/my/contracts?page=2&limit=20"]);
-  });
-
-  it("a gateway that does not answer a later page is a 504, and page 3 is never asked", async () => {
-    const { urls, fetchImpl } = walker(() => Promise.reject(new Error("connection refused")));
-    await expect(new GatewayClient("http://gw/proxy", fetchImpl).getMyContracts({ authorization: "" })).rejects.toMatchObject({ statusCode: 504 });
-    expect(urls).toHaveLength(3);
+    await expect(new GatewayClient("http://gw/proxy", abortable).getMyShipsPage({ authorization: "", signal: gone.signal }, 1, 20)).rejects.toBeInstanceOf(CallerGone);
   });
 });
 

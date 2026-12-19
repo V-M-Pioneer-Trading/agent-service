@@ -13,10 +13,10 @@ import { readFileSync } from 'node:fs';
 
 import { CORS_HEADERS, expectText, relevantHeaders, TEXT_TYPE } from '../harness/expect.ts';
 import type { GatewayReply } from '../harness/stubs.ts';
-import { bearer, call, gateway, readerToken, uid, writerToken } from '../harness/world.ts';
+import { bearer, call, gateway, uid, writerToken } from '../harness/world.ts';
 import * as p from '../fixtures/payloads.ts';
 import type { Route } from '../fixtures/routes.ts';
-import { upstreamRoutes } from '../fixtures/routes.ts';
+import { acceptRoute, upstreamRoutes } from '../fixtures/routes.ts';
 
 interface FixtureCase {
   name: string;
@@ -45,10 +45,6 @@ function loadCases(): FixtureCase[] {
   return cases;
 }
 
-function tokenFor(route: Route): string {
-  return route.tier === 'write' ? writerToken() : readerToken();
-}
-
 async function drive(route: Route, reply: GatewayReply | 'refuse') {
   const first = route.upstream[0]!;
   if (reply === 'refuse') {
@@ -60,7 +56,7 @@ async function drive(route: Route, reply: GatewayReply | 'refuse') {
     return await call({
       method: route.method,
       path: route.path,
-      headers: { Authorization: bearer(tokenFor(route)) },
+      headers: { Authorization: bearer(writerToken()) },
       body: route.body === undefined ? undefined : JSON.stringify(route.body),
     });
   } finally {
@@ -121,14 +117,14 @@ describe('pacing headers', () => {
   const read = (route: Route) => drive(route, { status: 429, json: { error: { message: 'slow' } }, headers: all });
 
   it('all four are relayed, verbatim, on a 429', async () => {
-    const route = upstreamRoutes(uid('PH'))[0]!;
+    const route = acceptRoute(uid('PH'));
     expectText(await read(route), 429, 'slow', { headers: relayed });
   });
 
   it('are relayed on any error status, not only 429', async () => {
     for (const status of [400, 404, 409, 500, 502, 503]) {
       gateway.clearScripts();
-      const route = upstreamRoutes(uid('PH'))[0]!;
+      const route = acceptRoute(uid('PH'));
       expectText(await drive(route, { status, json: { error: { message: `s${status}` } }, headers: all }), status, `s${status}`, { headers: relayed });
     }
   });
@@ -141,7 +137,7 @@ describe('pacing headers', () => {
   });
 
   it('only those that are present, and only the non-empty ones', async () => {
-    const route = upstreamRoutes(uid('PH'))[0]!;
+    const route = acceptRoute(uid('PH'));
     const res = await drive(route, {
       status: 429,
       json: { error: { message: 'slow' } },
@@ -151,7 +147,7 @@ describe('pacing headers', () => {
   });
 
   it('no other header of the gateway\'s answer is relayed', async () => {
-    const route = upstreamRoutes(uid('PH'))[0]!;
+    const route = acceptRoute(uid('PH'));
     const res = await drive(route, {
       status: 500,
       json: { error: { message: 'x' } },
@@ -171,8 +167,8 @@ describe('pacing headers', () => {
   });
 
   it('are not relayed on a success', async () => {
-    const route = upstreamRoutes(uid('PH'))[0]!;
-    const res = await drive(route, { json: p.data(p.agent()), headers: all });
+    const route = acceptRoute(uid('PH'));
+    const res = await drive(route, { json: p.data(p.contractAndAgent('PH', true)), headers: all });
     assert.equal(res.status, 200);
     assert.deepEqual(
       Object.keys(relevantHeaders(res)).filter((n) => n === 'retry-after' || n.startsWith('x-ratelimit-')),
@@ -184,7 +180,7 @@ describe('pacing headers', () => {
 describe('lifting the message out of an error body', () => {
   async function relayedBody(raw: string, status = 500) {
     gateway.clearScripts();
-    const route = upstreamRoutes(uid('MSG'))[0]!;
+    const route = acceptRoute(uid('MSG'));
     const res = await drive(route, { status, raw });
     assert.equal(res.status, status);
     assert.equal(res.headers['content-type'], TEXT_TYPE);
@@ -245,8 +241,8 @@ describe('lifting the message out of an error body', () => {
   });
 
   it('a half-delivered error body is used as far as it came', async () => {
-    gateway.on('GET', '/proxy/my/agent', { status: 500, behaviour: 'truncate' });
-    const res = await call({ path: '/api/agent/v1/agent', headers: { Authorization: bearer(readerToken()) } });
+    gateway.on('POST', '/proxy/my/contracts/X/accept', { status: 500, behaviour: 'truncate' });
+    const res = await call({ method: 'POST', path: '/api/agent/v1/contracts/X/accept', headers: { Authorization: bearer(writerToken()) } });
     expectText(res, 500, '{"data":');
   });
 });
@@ -255,23 +251,23 @@ describe('mapping the status', () => {
   const relayed = [400, 401, 402, 403, 404, 405, 406, 408, 409, 410, 413, 415, 418, 422, 425, 429, 431, 451, 499, 500, 501, 502, 503, 504, 505, 507, 511, 520, 599];
   for (const status of relayed) {
     it(`${status} is relayed with the gateway's sentence`, async () => {
-      gateway.on('GET', '/proxy/my/agent', { status, json: { error: { message: `gateway says ${status}` } } });
-      const res = await call({ path: '/api/agent/v1/agent', headers: { Authorization: bearer(readerToken()) } });
+      gateway.on('POST', '/proxy/my/contracts/X/accept', { status, json: { error: { message: `gateway says ${status}` } } });
+      const res = await call({ method: 'POST', path: '/api/agent/v1/contracts/X/accept', headers: { Authorization: bearer(writerToken()) } });
       expectText(res, status, `gateway says ${status}`);
     });
   }
 
   for (const status of [600, 650, 999]) {
     it(`${status} is outside 400-599: 502, still with the gateway's sentence`, async () => {
-      gateway.on('GET', '/proxy/my/agent', { status, json: { error: { message: `gateway says ${status}` } } });
-      const res = await call({ path: '/api/agent/v1/agent', headers: { Authorization: bearer(readerToken()) } });
+      gateway.on('POST', '/proxy/my/contracts/X/accept', { status, json: { error: { message: `gateway says ${status}` } } });
+      const res = await call({ method: 'POST', path: '/api/agent/v1/contracts/X/accept', headers: { Authorization: bearer(writerToken()) } });
       expectText(res, 502, `gateway says ${status}`);
     });
   }
 
   it('a gateway 401 reaches the caller as a text/plain 401, not as the auth envelope', async () => {
-    gateway.on('GET', '/proxy/my/agent', { status: 401, json: { error: { message: 'Token reset_date does not match' } } });
-    const res = await call({ path: '/api/agent/v1/agent', headers: { Authorization: bearer(readerToken()) } });
+    gateway.on('POST', '/proxy/my/contracts/X/accept', { status: 401, json: { error: { message: 'Token reset_date does not match' } } });
+    const res = await call({ method: 'POST', path: '/api/agent/v1/contracts/X/accept', headers: { Authorization: bearer(writerToken()) } });
     expectText(res, 401, 'Token reset_date does not match');
   });
 });
@@ -280,26 +276,26 @@ describe('a gateway that does not answer', () => {
   const sentence = 'st-gateway did not answer';
 
   it('a connection closed without a response is a 504', async () => {
-    gateway.on('GET', '/proxy/my/agent', { behaviour: 'drop' });
-    expectText(await call({ path: '/api/agent/v1/agent', headers: { Authorization: bearer(readerToken()) } }), 504, sentence);
+    gateway.on('POST', '/proxy/my/contracts/X/accept', { behaviour: 'drop' });
+    expectText(await call({ method: 'POST', path: '/api/agent/v1/contracts/X/accept', headers: { Authorization: bearer(writerToken()) } }), 504, sentence);
   });
 
   it('a success body that dies half way is a 504', async () => {
-    gateway.on('GET', '/proxy/my/agent', { status: 200, behaviour: 'truncate' });
-    expectText(await call({ path: '/api/agent/v1/agent', headers: { Authorization: bearer(readerToken()) } }), 504, sentence);
+    gateway.on('POST', '/proxy/my/contracts/X/accept', { status: 200, behaviour: 'truncate' });
+    expectText(await call({ method: 'POST', path: '/api/agent/v1/contracts/X/accept', headers: { Authorization: bearer(writerToken()) } }), 504, sentence);
   });
 
   it('a refused connection is a 504 on every route, and the gateway is reachable again afterwards', async () => {
     for (const route of upstreamRoutes(uid('DEAD'))) {
       expectText(await drive(route, 'refuse'), 504, sentence);
     }
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-    const res = await call({ path: '/api/agent/v1/agent', headers: { Authorization: bearer(readerToken()) } });
+    gateway.on('POST', '/proxy/my/contracts/X/accept', { json: p.data(p.contractAndAgent('X', true)) });
+    const res = await call({ method: 'POST', path: '/api/agent/v1/contracts/X/accept', headers: { Authorization: bearer(writerToken()) } });
     assert.equal(res.status, 200);
   });
 
   it('a dead gateway never leaks its address', async () => {
-    const res = await drive(upstreamRoutes(uid('DEAD'))[0]!, 'refuse');
+    const res = await drive(acceptRoute(uid('DEAD')), 'refuse');
     assert.ok(!res.text.includes(String(gateway.port)));
     assert.ok(!res.text.includes('connect'));
   });

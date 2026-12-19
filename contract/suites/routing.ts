@@ -93,21 +93,14 @@ describe('unknown paths and wrong methods', () => {
       const path = r.path.split('?')[0] as string;
       if (!path.startsWith('/api/agent/') || path.startsWith('/api/agent/swagger')) continue; // swagger: operational.ts
       const wrong = ['PUT', 'DELETE', 'PATCH'];
-      // The other of GET and POST, unless the path has both (deliveries) or the
-      // other one is a different route (GET /ships/purchase is a ship).
-      if (!path.endsWith('/deliveries') && r.id !== 'POST /ships/purchase') wrong.push(r.method === 'GET' ? 'POST' : 'GET');
+      // The other of GET and POST, unless the path has both (deliveries).
+      if (!path.endsWith('/deliveries')) wrong.push(r.method === 'GET' ? 'POST' : 'GET');
       for (const method of wrong) {
         const res = await call({ method, path, headers: { Authorization: bearer(token) }, body: method === 'GET' ? undefined : '{}' });
         expectNotFound(res);
       }
     }
     assert.deepEqual(center.calls, []);
-  });
-
-  it('GET /ships/purchase is the ship called "purchase", not the purchase route', async () => {
-    gateway.on('GET', '/proxy/my/ships/purchase', { json: p.data(p.ship('purchase')) });
-    const res = await call({ path: `${API}/ships/purchase`, headers: { Authorization: bearer(readerToken()) } });
-    expectJson(res, 200, p.ship('purchase'));
   });
 
   it('POST /ships/purchase/purchase buys cargo for the ship called "purchase"', async () => {
@@ -181,10 +174,9 @@ describe('redirects for paths that are not clean', () => {
 });
 
 describe('percent-decoding', () => {
-  it('routes on the decoded path: %61gent is agent', async () => {
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-    const res = await call({ path: `${API}/%61gent`, headers: { Authorization: bearer(readerToken()) } });
-    expectJson(res, 200, p.agent());
+  it('routes on the decoded path: %74ransactions is transactions', async () => {
+    const res = await call({ path: `${API}/%74ransactions?shipSymbol=${uid('PCT')}` });
+    expectJson(res, 200, []);
   });
 
   it('routes on the decoded path once: %2561gent is the path /%61gent, which no route has [net-http-text]', async () => {
@@ -246,12 +238,6 @@ describe('percent-decoding', () => {
   ];
 
   for (const [sent, upstream] of segments) {
-    it(`GET /ships/${sent} asks the gateway for /my/ships/${upstream}`, async () => {
-      gateway.on('GET', `/proxy/my/ships/${upstream}`, { json: p.data(p.ship('X')) });
-      const res = await call({ path: `${API}/ships/${sent}`, headers: { Authorization: bearer(readerToken()) } });
-      expectJson(res, 200, p.ship('X'));
-      assert.equal(gateway.requests.length, 1);
-    });
 
     it(`POST /contracts/${sent}/accept asks the gateway for /my/contracts/${upstream}/accept`, async () => {
       gateway.on('POST', `/proxy/my/contracts/${upstream}/accept`, { json: p.data(p.contractAndAgent('X', true)) });
@@ -278,12 +264,12 @@ describe('percent-decoding', () => {
 
 describe('query strings', () => {
   it('are ignored on routes that do not read them and never forwarded to the gateway', async () => {
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
+    gateway.on('POST', '/proxy/my/contracts/X/accept', { json: p.data(p.contractAndAgent('X', true)) });
     expectJson(
-      await call({ path: `${API}/agent?limit=5&x=%zz&y`, headers: { Authorization: bearer(readerToken()) } }),
+      await call({ method: 'POST', path: `${API}/contracts/X/accept?limit=5&x=%zz&y`, headers: { Authorization: bearer(writerToken()) } }),
       200,
-      p.agent(),
+      p.contractAndAgent('X', true),
     );
-    assert.equal(gateway.requests[0]?.url, '/proxy/my/agent');
+    assert.equal(gateway.requests[0]?.url, '/proxy/my/contracts/X/accept');
   });
 });

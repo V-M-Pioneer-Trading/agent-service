@@ -110,10 +110,9 @@ contract.test.ts` runs exactly them.
 
 ## Coverage
 
-Every route of the original Go service's `src/api/routes.go` (deleted in agent-service#38; the TypeScript service has the same table):
+Every route of the original Go service's `src/api/routes.go` (deleted in agent-service#38) that the TypeScript service still serves; the six live reads (`GET /api/agent/v1/{current-agent, agent, ships, ships/{symbol}, contracts, contracts/{id}}`) were retired in meta#306:
 
 * `GET /health`, `GET /api/agent/health`, `GET /api/agent/swagger/`
-* `GET /api/agent/v1/{current-agent, agent, ships, ships/{symbol}, contracts, contracts/{id}}`
 * `POST /api/agent/v1/{contracts/{id}/accept, contracts/{id}/fulfill, ships/purchase, ships/{symbol}/purchase, ships/{symbol}/sell, contracts/{id}/deliveries}`
 * `GET /api/agent/v1/{contracts/{id}/deliveries, transactions}`
 
@@ -167,10 +166,10 @@ likely to differ.
    `, ; ? # % / \ " < > |`, space and every non-ASCII byte become `%XX` (upper-case
    hex). `encodeURIComponent` is not the same function (it leaves `! ' ( ) *` alone
    and escapes `$ & + = : @`); `harness/util.ts` has a reference implementation.
-5. **`GET /ships/purchase` is the ship called "purchase"**, because the GET
-   route `/ships/{shipSymbol}` matches it (`/ships/purchase` itself is POST-only);
-   `POST /ships/purchase/purchase` buys cargo for that ship. `HEAD /ships/purchase` is a HEAD
-   of that ship. Both `GET` and `POST` exist on `/contracts/{id}/deliveries`.
+5. **`GET /ships/purchase` is a 404**, like every GET under `/ships` (the GET reads were
+   retired in meta#306; `/ships/purchase` itself is POST-only), and so is `HEAD /ships/purchase`;
+   `POST /ships/purchase/purchase` buys cargo for the ship called "purchase". Both `GET` and
+   `POST` exist on `/contracts/{id}/deliveries`.
 6. **No trailing slash is tolerated** anywhere (404 under `/api/agent`, 405
    elsewhere).
 7. **Swagger is a third-party handler, and only its reachability is pinned**: the docs
@@ -207,7 +206,7 @@ likely to differ.
     whitespace-separated parts (any run of blanks, a tab will do), scheme
     case-insensitive and equal to `bearer`. `Bearer`, `Bearer `, `Basic x`, `Bearer a
     b`, a bare token, and **two `Authorization` header lines** (whatever they hold)
-    are *no credential*: 401 on the read and write tiers without calling the center.
+    are *no credential*: 401 on the write tier without calling the center.
 13. **On the public routes "no credential" is a visitor**, so a malformed header, a
     `Basic` header and two `Authorization` lines are all *served*, with the center
     never asked. A well-formed token the center calls inactive is a 401 and one it
@@ -216,7 +215,7 @@ likely to differ.
     `bearer tok`, a tab), as one header line, and nothing else of the caller's
     (`Cookie`, `X-Priority`, `Origin`, `X-Forwarded-For`...) is.
 15. **The center is asked once per request**, whatever the number of gateway calls
-    (`/current-agent` makes three), with `POST`, `Content-Type:
+    (a gateway call is one), with `POST`, `Content-Type:
     application/x-www-form-urlencoded`, `Accept: application/json`,
     `X-Introspection-Secret`, and the body `token=<form-encoded token>`. No retry, no
     cache, no redirect following, 1 s for the whole exchange, 64 KiB cap, nesting cap
@@ -270,8 +269,7 @@ likely to differ.
     are cut off. A `null` time is the zero time.
 24. **A body that does not fit is `502`** with the decoder's explanation as a
     `text/plain` body (wording not pinned, see "Decoder wording"). That includes `meta`,
-    which is otherwise dropped, and a third `/current-agent` answer that is bad after
-    two good ones (nothing of the first two is returned).
+    which is otherwise dropped.
 25. **Redirects from the gateway are followed**, up to ten requests in all, carrying
     the `Authorization` header (and a POST body on 307/308); a loop that is still
     redirecting after ten requests is "st-gateway did not answer", a `504`.

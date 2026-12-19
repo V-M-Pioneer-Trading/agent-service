@@ -15,21 +15,17 @@ import assert from 'node:assert/strict';
 
 import { expectDecodeError, expectJson, expectText } from '../harness/expect.ts';
 import type { GatewayReply } from '../harness/stubs.ts';
-import { API, bearer, call, gateway, readerToken, uid, writerToken } from '../harness/world.ts';
+import { API, bearer, call, gateway, uid, writerToken } from '../harness/world.ts';
 import * as p from '../fixtures/payloads.ts';
 import type { Json } from '../fixtures/payloads.ts';
 import type { Route } from '../fixtures/routes.ts';
 import { scriptUpstream, TS_PURCHASE, upstreamRoutes } from '../fixtures/routes.ts';
 
-function authFor(route: Route): { Authorization: string } {
-  return { Authorization: bearer(route.tier === 'write' ? writerToken() : readerToken()) };
-}
-
 function send(route: Route, extraHeaders: Record<string, string> = {}) {
   return call({
     method: route.method,
     path: route.path,
-    headers: { ...authFor(route), ...extraHeaders },
+    headers: { ...authed(), ...extraHeaders },
     body: route.body === undefined ? undefined : JSON.stringify(route.body),
   });
 }
@@ -49,18 +45,6 @@ describe('every upstream route, answered normally', () => {
     });
   }
 
-  it('GET routes send no body and no Content-Type to the gateway', async () => {
-    for (const route of upstreamRoutes(uid('PX')).filter((r) => r.method === 'GET')) {
-      gateway.clearScripts();
-      scriptUpstream(gateway, route);
-      await send(route);
-      for (const seen of gateway.requests) {
-        assert.equal(seen.body, '', route.id);
-        assert.equal(seen.headers['content-type'], undefined, route.id);
-      }
-    }
-  });
-
   it('accept and fulfill send no body and no Content-Type to the gateway', async () => {
     for (const route of upstreamRoutes(uid('PX')).filter((r) => /\/(accept|fulfill)$/.test(r.id))) {
       gateway.clearScripts();
@@ -75,7 +59,7 @@ describe('every upstream route, answered normally', () => {
     for (const route of upstreamRoutes(uid('PX')).filter((r) => /\/(accept|fulfill)$/.test(r.id))) {
       gateway.clearScripts();
       scriptUpstream(gateway, route);
-      const res = await call({ method: 'POST', path: route.path, headers: authFor(route), body: 'not json at all' });
+      const res = await call({ method: 'POST', path: route.path, headers: authed(), body: 'not json at all' });
       assert.equal(res.status, 200, route.id);
       assert.equal(gateway.requests[0]?.body, '', route.id);
     }
@@ -87,7 +71,7 @@ describe('every upstream route, answered normally', () => {
     const res = await call({
       method: 'POST',
       path: route.path,
-      headers: authFor(route),
+      headers: authed(),
       body: JSON.stringify({ shipType: 'SHIP_PROBE', waypointSymbol: 'X1-W', extra: 'dropped', nested: { a: 1 } }),
     });
     assert.equal(res.status, 200);
@@ -103,7 +87,7 @@ describe('every upstream route, answered normally', () => {
       const res = await call({
         method: 'POST',
         path: route.path,
-        headers: authFor(route),
+        headers: authed(),
         body: JSON.stringify({ symbol: 'FUEL', units: 12, extra: true }),
       });
       assert.equal(res.status, 200);
@@ -112,99 +96,54 @@ describe('every upstream route, answered normally', () => {
       assert.deepEqual(JSON.parse(seen.body), { symbol: 'FUEL', units: 12 });
     });
   }
-
-  it('GET /current-agent calls agent, ships, contracts, one after the other, and stops at the first failure', async () => {
-    const route = upstreamRoutes(uid('PX')).find((r) => r.id === 'GET /current-agent')!;
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-    gateway.on('GET', '/proxy/my/ships', { status: 500, json: { error: { message: 'boom' } } });
-    const res = await send(route);
-    expectText(res, 500, 'boom');
-    assert.deepEqual(
-      gateway.requests.map((r) => `${r.method} ${r.url}`),
-      ['GET /proxy/my/agent', 'GET /proxy/my/ships'],
-    );
-  });
-
-  it('GET /current-agent fails on the first call without making the others', async () => {
-    const route = upstreamRoutes(uid('PX')).find((r) => r.id === 'GET /current-agent')!;
-    gateway.on('GET', '/proxy/my/agent', { status: 418, json: { error: { message: 'teapot' } } });
-    expectText(await send(route), 418, 'teapot');
-    assert.equal(gateway.requests.length, 1);
-  });
-
-  it('GET /current-agent fails on the last call after making all three', async () => {
-    const route = upstreamRoutes(uid('PX')).find((r) => r.id === 'GET /current-agent')!;
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-    gateway.on('GET', '/proxy/my/ships', { json: p.listOf([]) });
-    gateway.on('GET', '/proxy/my/contracts', { status: 409, json: { error: { message: 'cooldown' } } });
-    expectText(await send(route), 409, 'cooldown');
-    assert.equal(gateway.requests.length, 3);
-  });
 });
 
 // ---------------------------------------------------------------------------
-// The round trip through typed structures.
+// The round trip through typed structures. The answer of accept-contract carries the two
+// objects of the game the service decodes, an agent and a contract. (Ships come in pages;
+// their decoding is pinned in src/__tests__/decode.test.ts, through shipsPageSchema.)
+
+const CONTRACT_ID = 'C1';
+const ACCEPT_TARGET = `/proxy/my/contracts/${CONTRACT_ID}/accept`;
 
 interface Kind {
-  name: string;
-  path: string;
-  target: string;
+  name: 'agent' | 'contract';
   zero: Json;
   full: Record<string, Json>;
 }
 
 const KINDS: Kind[] = [
-  { name: 'agent', path: `${API}/agent`, target: '/proxy/my/agent', zero: p.zeroAgent, full: p.agent() },
-  { name: 'ship', path: `${API}/ships/S1`, target: '/proxy/my/ships/S1', zero: p.zeroShip, full: p.ship('S1') },
-  {
-    name: 'contract',
-    path: `${API}/contracts/C1`,
-    target: '/proxy/my/contracts/C1',
-    zero: p.zeroContract,
-    full: p.contract('C1'),
-  },
+  { name: 'agent', zero: p.zeroAgent, full: p.agent() },
+  { name: 'contract', zero: p.zeroContract, full: p.contract(CONTRACT_ID) },
 ];
+const AGENT = KINDS[0] as Kind;
+const CONTRACT = KINDS[1] as Kind;
+const ZERO_PAIR = { agent: p.zeroAgent, contract: p.zeroContract };
 
-async function fetchKind(kind: Kind, reply: GatewayReply) {
-  gateway.on('GET', kind.target, reply);
-  return call({ path: kind.path, headers: authed() });
+/** The data of an accept-contract answer, and the answer it must become: one member is `value`, the other is complete. */
+function pair(kind: Kind, value: Json): Record<string, Json> {
+  return { agent: AGENT.full, contract: CONTRACT.full, [kind.name]: value };
+}
+
+async function accept(reply: GatewayReply) {
+  gateway.clearScripts();
+  gateway.on('POST', ACCEPT_TARGET, reply);
+  return call({ method: 'POST', path: `${API}/contracts/${CONTRACT_ID}/accept`, headers: authed() });
 }
 
 function authed(): { Authorization: string } {
-  return { Authorization: bearer(readerToken()) };
+  return { Authorization: bearer(writerToken()) };
 }
 
-describe('a single object is decoded and encoded again', () => {
+describe('the members of an accept-contract answer are decoded and encoded again', () => {
   for (const kind of KINDS) {
     describe(kind.name, () => {
       it('a full answer comes back as it went in', async () => {
-        expectJson(await fetchKind(kind, { json: p.data(kind.full) }), 200, kind.full);
+        expectJson(await accept({ json: p.data(pair(kind, kind.full)) }), 200, pair(kind, kind.full));
       });
 
       it('missing members become zero values: "" 0 false, the zero time, null lists', async () => {
-        expectJson(await fetchKind(kind, { json: { data: {} } }), 200, kind.zero);
-      });
-
-      it('a missing data member is the same as an empty one', async () => {
-        expectJson(await fetchKind(kind, { json: {} }), 200, kind.zero);
-        gateway.clearScripts();
-        expectJson(await fetchKind(kind, { json: { data: null } }), 200, kind.zero);
-      });
-
-      it('an empty 200 body is a zero value, not an error', async () => {
-        expectJson(await fetchKind(kind, { raw: '' }), 200, kind.zero);
-      });
-
-      it('a JSON null body is a zero value, not an error', async () => {
-        expectJson(await fetchKind(kind, { raw: 'null' }), 200, kind.zero);
-      });
-
-      it('a 204 is a zero value, not an error', async () => {
-        expectJson(await fetchKind(kind, { status: 204, raw: '' }), 200, kind.zero);
-      });
-
-      it('a 3xx without a Location is a zero value, not an error', async () => {
-        expectJson(await fetchKind(kind, { status: 304, raw: '' }), 200, kind.zero);
+        expectJson(await accept({ json: p.data(pair(kind, {})) }), 200, pair(kind, kind.zero));
       });
 
       it('members it does not know are dropped, at any depth', async () => {
@@ -214,46 +153,66 @@ describe('a single object is decoded and encoded again', () => {
         for (const value of Object.values(extended)) {
           if (value !== null && typeof value === 'object' && !Array.isArray(value)) value['unknownNested'] = 42;
         }
-        expectJson(await fetchKind(kind, { json: p.data(extended) }), 200, kind.full);
+        expectJson(await accept({ json: p.data(pair(kind, extended)) }), 200, pair(kind, kind.full));
       });
 
       it('the Content-Type the gateway sends does not matter', async () => {
-        const res = await fetchKind(kind, { raw: JSON.stringify(p.data(kind.full)), headers: { 'Content-Type': 'text/plain' } });
-        expectJson(res, 200, kind.full);
+        const res = await accept({ raw: JSON.stringify(p.data(pair(kind, kind.full))), headers: { 'Content-Type': 'text/plain' } });
+        expectJson(res, 200, pair(kind, kind.full));
       });
 
       it('null members are zero values', async () => {
         const nulls: Record<string, Json> = {};
         for (const key of Object.keys(kind.full)) nulls[key] = null;
-        expectJson(await fetchKind(kind, { json: p.data(nulls) }), 200, kind.zero);
+        expectJson(await accept({ json: p.data(pair(kind, nulls)) }), 200, pair(kind, kind.zero));
       });
 
       it('a repeated key: the last one wins', async () => {
         const first = JSON.stringify(kind.full).slice(1, -1);
-        const res = await fetchKind(kind, { raw: `{"data":{"id":"first","symbol":"first",${first},"id":"last","symbol":"last"}}` });
+        const other = kind === AGENT ? CONTRACT : AGENT;
+        const mine = `{"id":"first","symbol":"first",${first},"id":"last","symbol":"last"}`;
+        const res = await accept({ raw: `{"data":{"${kind.name}":${mine},"${other.name}":${JSON.stringify(other.full)}}}` });
         assert.equal(res.status, 200);
-        const body = JSON.parse(res.text) as Record<string, Json>;
+        const body = (JSON.parse(res.text) as Record<string, Record<string, Json>>)[kind.name] as Record<string, Json>;
         for (const key of ['id', 'symbol']) if (key in body) assert.equal(body[key], 'last');
-      });
-
-      it('a body that is not an object of the right type is a 502 with an explanation', async () => {
-        for (const raw of ['not json', '{"data":', '   ', '[]', '"text"', '7', 'true', '{"data":[]}', '{"data":"x"}', '{"data":{}} trailing', '{"data":{}}{}']) {
-          gateway.clearScripts();
-          expectDecodeError(await fetchKind(kind, { raw }), 502);
-        }
       });
     });
   }
 });
 
-describe('agent: number handling', () => {
-  const agentPath = `${API}/agent`;
-  const reply = (members: string): GatewayReply => ({ raw: `{"data":{${members}}}` });
+describe('the whole answer of accept-contract', () => {
+  it('a missing data member is the same as an empty one', async () => {
+    expectJson(await accept({ json: { data: {} } }), 200, ZERO_PAIR);
+    expectJson(await accept({ json: {} }), 200, ZERO_PAIR);
+    expectJson(await accept({ json: { data: null } }), 200, ZERO_PAIR);
+  });
 
+  it('an empty 200 body is a zero value, not an error', async () => {
+    expectJson(await accept({ raw: '' }), 200, ZERO_PAIR);
+  });
+
+  it('a JSON null body is a zero value, not an error', async () => {
+    expectJson(await accept({ raw: 'null' }), 200, ZERO_PAIR);
+  });
+
+  it('a 204 is a zero value, not an error', async () => {
+    expectJson(await accept({ status: 204, raw: '' }), 200, ZERO_PAIR);
+  });
+
+  it('a 3xx without a Location is a zero value, not an error', async () => {
+    expectJson(await accept({ status: 304, raw: '' }), 200, ZERO_PAIR);
+  });
+
+  it('a body that is not an object of the right type is a 502 with an explanation', async () => {
+    for (const raw of ['not json', '{"data":', '   ', '[]', '"text"', '7', 'true', '{"data":[]}', '{"data":"x"}', '{"data":{}} trailing', '{"data":{}}{}']) {
+      expectDecodeError(await accept({ raw }), 502);
+    }
+  });
+});
+
+describe('agent: number handling', () => {
   async function agent(members: string) {
-    gateway.clearScripts();
-    gateway.on('GET', '/proxy/my/agent', reply(members));
-    return call({ path: agentPath, headers: authed() });
+    return accept({ raw: `{"data":{"agent":{${members}},"contract":${JSON.stringify(CONTRACT.full)}}}` });
   }
 
   it('an integer beyond 2^53 survives exactly', async () => {
@@ -271,7 +230,7 @@ describe('agent: number handling', () => {
   });
 
   it('negative values pass through', async () => {
-    expectJson(await agent('"credits":-5,"shipCount":-1'), 200, { ...p.zeroAgent, credits: -5, shipCount: -1 });
+    expectJson(await agent('"credits":-5,"shipCount":-1'), 200, pair(AGENT, { ...p.zeroAgent, credits: -5, shipCount: -1 }));
   });
 
   it('a number with an exponent or a fraction is not an integer: 502', async () => {
@@ -297,70 +256,46 @@ describe('agent: number handling', () => {
   });
 });
 
-// Not part of the port's parity record: the Go image fails these. SpaceTraders types a ship
-// component's condition and integrity as numbers in 0..1, and a worn ship's 0.999 was a 502
-// (agent-service#62); the TypeScript service reads them as float64.
-describe('ship: component condition and integrity are fractions', () => {
-  const part = '{"condition":0.999,"integrity":0.5}';
-
-  async function ship(members: string) {
-    gateway.clearScripts();
-    gateway.on('GET', '/proxy/my/ships/S1', { raw: `{"data":{${members}}}` });
-    return call({ path: `${API}/ships/S1`, headers: authed() });
-  }
-
-  it('a worn ship is a 200 and the fractions come back as they went in', async () => {
-    const res = await ship(`"symbol":"S1","frame":${part},"reactor":${part},"engine":${part}`);
-    assert.equal(res.status, 200);
-    for (const c of ['frame', 'reactor', 'engine']) {
-      assert.match(res.text, new RegExp(`"${c}"\\s*:\\s*\\{[^}]*"condition"\\s*:\\s*0\\.999\\b[^}]*"integrity"\\s*:\\s*0\\.5\\b`));
-    }
-  });
-
-  it('a string where the fraction belongs is still a 502', async () => {
-    expectDecodeError(await ship('"frame":{"condition":"0.999"}'), 502);
-  });
-});
-
 describe('agent: string handling', () => {
-  async function agentWith(rawBody: string | Buffer) {
-    gateway.on('GET', '/proxy/my/agent', { raw: rawBody });
-    return call({ path: `${API}/agent`, headers: authed() });
+  // The agent object, as bytes, inside an otherwise complete accept-contract answer.
+  async function agentWith(rawAgent: string | Buffer) {
+    const raw = Buffer.concat([Buffer.from('{"data":{"agent":'), Buffer.from(rawAgent), Buffer.from(`,"contract":${JSON.stringify(CONTRACT.full)}}}`)]);
+    return accept({ raw });
   }
 
   it('member names match case-insensitively', async () => {
-    const res = await agentWith('{"DATA":{"SYMBOL":"AbC","Credits":5,"startingfaction":"F","accountid":"A","HEADQUARTERS":"H","SHIPCOUNT":3}}');
-    expectJson(res, 200, { accountId: 'A', symbol: 'AbC', headquarters: 'H', credits: 5, startingFaction: 'F', shipCount: 3 });
+    const res = await agentWith('{"SYMBOL":"AbC","Credits":5,"startingfaction":"F","accountid":"A","HEADQUARTERS":"H","SHIPCOUNT":3}');
+    expectJson(res, 200, pair(AGENT, { accountId: 'A', symbol: 'AbC', headquarters: 'H', credits: 5, startingFaction: 'F', shipCount: 3 }));
   });
 
   it('but not with other punctuation', async () => {
-    expectJson(await agentWith('{"data":{"starting_faction":"F","account-id":"A"}}'), 200, p.zeroAgent);
+    expectJson(await agentWith('{"starting_faction":"F","account-id":"A"}'), 200, pair(AGENT, p.zeroAgent));
   });
 
   it('invalid UTF-8 becomes U+FFFD', async () => {
-    const res = await agentWith(Buffer.concat([Buffer.from('{"data":{"symbol":"a'), Buffer.from([0xff, 0xfe]), Buffer.from('b"}}')]));
-    expectJson(res, 200, { ...p.zeroAgent, symbol: 'a��b' });
+    const res = await agentWith(Buffer.concat([Buffer.from('{"symbol":"a'), Buffer.from([0xff, 0xfe]), Buffer.from('b"}')]));
+    expectJson(res, 200, pair(AGENT, { ...p.zeroAgent, symbol: 'a��b' }));
   });
 
   it('a lone surrogate escape becomes U+FFFD, a pair becomes one character', async () => {
-    const res = await agentWith('{"data":{"symbol":"x\\ud83dy","headquarters":"\\ud83d\\ude00 \\u00e9"}}');
-    expectJson(res, 200, { ...p.zeroAgent, symbol: 'x�y', headquarters: '\u{1F600} é' });
+    const res = await agentWith('{"symbol":"x\\ud83dy","headquarters":"\\ud83d\\ude00 \\u00e9"}');
+    expectJson(res, 200, pair(AGENT, { ...p.zeroAgent, symbol: 'x�y', headquarters: '\u{1F600} é' }));
   });
 
   it('characters that encoding/json escapes on output (< > & U+2028) are the same strings after parsing', async () => {
-    const res = await agentWith('{"data":{"symbol":"<a>&\\u2028\\u2029</a>","headquarters":"\\u003cb\\u003e"}}');
-    expectJson(res, 200, { ...p.zeroAgent, symbol: '<a>&  </a>', headquarters: '<b>' });
+    const res = await agentWith('{"symbol":"<a>&\\u2028\\u2029</a>","headquarters":"\\u003cb\\u003e"}');
+    expectJson(res, 200, pair(AGENT, { ...p.zeroAgent, symbol: '<a>&  </a>', headquarters: '<b>' }));
   });
 
   it('control characters and quotes survive', async () => {
-    const res = await agentWith('{"data":{"symbol":"a\\"b\\\\c\\n\\t\\u0000\\u001f"}}');
-    expectJson(res, 200, { ...p.zeroAgent, symbol: 'a"b\\c\n\t\u0000\u001f' });
+    const res = await agentWith('{"symbol":"a\\"b\\\\c\\n\\t\\u0000\\u001f"}');
+    expectJson(res, 200, pair(AGENT, { ...p.zeroAgent, symbol: 'a"b\\c\n\t\u0000\u001f' }));
   });
 
   it('a very long string is not truncated', async () => {
     const long = 'x'.repeat(200_000);
-    const res = await agentWith(JSON.stringify({ data: { symbol: long } }));
-    expectJson(res, 200, { ...p.zeroAgent, symbol: long });
+    const res = await agentWith(JSON.stringify({ symbol: long }));
+    expectJson(res, 200, pair(AGENT, { ...p.zeroAgent, symbol: long }));
   });
 });
 
@@ -388,9 +323,8 @@ describe('times are parsed and written back as RFC 3339', () => {
   for (const [sent, back] of normalised) {
     it(`${sent} -> ${back}`, async () => {
       const contract = { ...p.contract('C1'), expiration: sent } as Record<string, Json>;
-      gateway.on('GET', '/proxy/my/contracts/C1', { json: p.data(contract) });
-      const res = await call({ path: `${API}/contracts/C1`, headers: authed() });
-      expectJson(res, 200, { ...p.contract('C1'), expiration: back });
+      const res = await accept({ json: p.data(pair(CONTRACT, contract)) });
+      expectJson(res, 200, pair(CONTRACT, { ...p.contract('C1'), expiration: back }));
     });
   }
 
@@ -411,8 +345,7 @@ describe('times are parsed and written back as RFC 3339', () => {
   ];
   for (const sent of rejected) {
     it(`${JSON.stringify(sent)} cannot be read: 502 with a text/plain explanation`, async () => {
-      gateway.on('GET', '/proxy/my/contracts/C1', { json: p.data({ ...p.contract('C1'), expiration: sent }) });
-      const res = await call({ path: `${API}/contracts/C1`, headers: authed() });
+      const res = await accept({ json: p.data(pair(CONTRACT, { ...p.contract('C1'), expiration: sent })) });
       assert.equal(res.status, 502);
       assert.equal(res.headers['content-type'], 'text/plain; charset=utf-8');
       assert.ok(res.text.length > 1);
@@ -420,109 +353,20 @@ describe('times are parsed and written back as RFC 3339', () => {
   }
 
   it('a number where a time belongs is a 502', async () => {
-    gateway.on('GET', '/proxy/my/contracts/C1', { json: p.data({ ...p.contract('C1'), expiration: 1700000000 }) });
-    const res = await call({ path: `${API}/contracts/C1`, headers: authed() });
+    const res = await accept({ json: p.data(pair(CONTRACT, { ...p.contract('C1'), expiration: 1700000000 })) });
     expectDecodeError(res, 502);
   });
 
+  it('a zone offset of a day or more is read but cannot be written: 200, application/json, no body', async () => {
+    const res = await accept({ json: p.data(pair(CONTRACT, { ...p.contract('C1'), expiration: '2026-01-02T03:04:05+24:00' })) });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers['content-type'], 'application/json');
+    assert.equal(res.text, '');
+  });
+
   it('a null time is the zero time', async () => {
-    gateway.on('GET', '/proxy/my/contracts/C1', { json: p.data({ ...p.contract('C1'), expiration: null }) });
-    const res = await call({ path: `${API}/contracts/C1`, headers: authed() });
-    expectJson(res, 200, { ...p.contract('C1'), expiration: p.ZERO_TIME });
-  });
-
-  it('every time in the tree is treated alike (ships)', async () => {
-    const ship = p.withPath(p.ship('S1'), ['nav', 'route', 'arrival'], '2026-01-02T03:04:05.500Z');
-    gateway.on('GET', '/proxy/my/ships/S1', { json: p.data(p.withPath(ship, ['fuel', 'consumed', 'timestamp'], '2026-01-02T05:04:05+02:00')) });
-    const res = await call({ path: `${API}/ships/S1`, headers: authed() });
-    expectJson(
-      res,
-      200,
-      p.withPath(p.withPath(p.ship('S1'), ['nav', 'route', 'arrival'], '2026-01-02T03:04:05.5Z'), ['fuel', 'consumed', 'timestamp'], '2026-01-02T05:04:05+02:00'),
-    );
-  });
-});
-
-describe('lists', () => {
-  const lists = [
-    { name: 'ships', path: `${API}/ships`, target: '/proxy/my/ships', item: p.ship('L1'), zero: p.zeroShip, wrapper: 'GetMyShipsResponse' },
-    {
-      name: 'contracts',
-      path: `${API}/contracts`,
-      target: '/proxy/my/contracts',
-      item: p.contract('L1'),
-      zero: p.zeroContract,
-    },
-  ];
-
-  for (const list of lists) {
-    describe(list.name, () => {
-      async function get(reply: GatewayReply) {
-        gateway.clearScripts();
-        gateway.on('GET', list.target, reply);
-        return call({ path: list.path, headers: authed() });
-      }
-
-      it('keeps the order and drops the meta', async () => {
-        const items = ['a', 'b', 'c'].map((id) => (list.name === 'ships' ? p.ship(id) : p.contract(id)));
-        const res = await get({ json: { data: items, meta: { total: 3, page: 1, limit: 20 } } });
-        expectJson(res, 200, items);
-      });
-
-      it('an empty list is [], not null', async () => {
-        expectJson(await get({ json: { data: [], meta: { total: 0, page: 1, limit: 20 } } }), 200, []);
-      });
-
-      it('a missing or null data member is null, not []', async () => {
-        expectJson(await get({ json: { meta: { total: 0 } } }), 200, null);
-        expectJson(await get({ json: { data: null } }), 200, null);
-        expectJson(await get({ json: {} }), 200, null);
-        expectJson(await get({ raw: '' }), 200, null);
-        expectJson(await get({ raw: 'null' }), 200, null);
-        expectJson(await get({ status: 204, raw: '' }), 200, null);
-      });
-
-      it('a null element is a zero element', async () => {
-        expectJson(await get({ json: { data: [null, {}] } }), 200, [list.zero, list.zero]);
-      });
-
-      it('a data member that is not a list is a 502', async () => {
-        expectDecodeError(await get({ raw: '{"data":{}}' }), 502);
-        expectDecodeError(await get({ raw: '{"data":[1]}' }), 502);
-      });
-
-      it('a malformed meta is a 502 even though it is dropped', async () => {
-        expectDecodeError(await get({ raw: '{"data":[],"meta":{"total":"x"}}' }), 502);
-      });
-
-      it('a meta of the wrong shape is a 502', async () => {
-        expectDecodeError(await get({ raw: '{"data":[],"meta":[]}' }), 502);
-      });
-    });
-  }
-});
-
-describe('/current-agent', () => {
-  const sym = 'CA1';
-  const route = () => upstreamRoutes(sym).find((r) => r.id === 'GET /current-agent')!;
-
-  it('bundles agent, ships and contracts', async () => {
-    scriptUpstream(gateway, route());
-    expectJson(await send(route()), 200, { agent: p.agent(), ships: [p.ship(sym)], contracts: [p.contract(sym)] });
-  });
-
-  it('empty and missing lists are [] and null, member by member', async () => {
-    gateway.on('GET', '/proxy/my/agent', { json: { data: {} } });
-    gateway.on('GET', '/proxy/my/ships', { json: { data: [] } });
-    gateway.on('GET', '/proxy/my/contracts', { json: {} });
-    expectJson(await send(route()), 200, { agent: p.zeroAgent, ships: [], contracts: null });
-  });
-
-  it('an undecodable third answer discards the first two: 502', async () => {
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-    gateway.on('GET', '/proxy/my/ships', { json: p.listOf([]) });
-    gateway.on('GET', '/proxy/my/contracts', { raw: '<html>' });
-    expectDecodeError(await send(route()), 502);
+    const res = await accept({ json: p.data(pair(CONTRACT, { ...p.contract('C1'), expiration: null })) });
+    expectJson(res, 200, pair(CONTRACT, { ...p.contract('C1'), expiration: p.ZERO_TIME }));
   });
 });
 
@@ -593,15 +437,6 @@ describe('the gateway redirects', () => {
   // The HTTP client follows redirects (at most ten), carrying the caller's
   // Authorization header along to the same host. A port built on a different
   // client has to do the same, or stop where Go stops.
-  it('a GET redirect is followed, with the Authorization header', async () => {
-    gateway.on('GET', '/proxy/my/agent', { status: 302, headers: { Location: '/proxy/moved/agent' } });
-    gateway.on('GET', '/proxy/moved/agent', { json: p.data(p.agent()) });
-    const token = readerToken();
-    const res = await call({ path: `${API}/agent`, headers: { Authorization: bearer(token) } });
-    expectJson(res, 200, p.agent());
-    assert.equal(gateway.requests.length, 2);
-    assert.equal(gateway.requests[1]?.headers['authorization'], bearer(token));
-  });
 
   it('a 307 redirect of a POST is followed with its body', async () => {
     const sym = uid('RD');
@@ -618,8 +453,10 @@ describe('the gateway redirects', () => {
   });
 
   it('a redirect loop ends after ten requests as "st-gateway did not answer"', async () => {
-    gateway.on('GET', '/proxy/my/agent', { status: 302, headers: { Location: '/proxy/my/agent' } });
-    const res = await call({ path: `${API}/agent`, headers: authed() });
+    // 307 keeps the POST, so the loop stays on accept (a 302 would turn it into a GET)
+    gateway.clearScripts();
+    gateway.on('POST', ACCEPT_TARGET, { status: 307, headers: { Location: ACCEPT_TARGET } });
+    const res = await call({ method: 'POST', path: `${API}/contracts/${CONTRACT_ID}/accept`, headers: authed() });
     expectText(res, 504, 'st-gateway did not answer');
     assert.equal(gateway.requests.length, 10);
   });

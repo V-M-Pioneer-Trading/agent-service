@@ -95,7 +95,7 @@ describe('CORS headers on ordinary responses', () => {
   });
 
   it('are on a 401', async () => {
-    expectAuthError(await call({ path: `${API}/agent` }), 401, MSG.missingToken);
+    expectAuthError(await call({ method: 'POST', path: `${API}/contracts/SYM/accept` }), 401, MSG.missingToken);
   });
 
   it('are on a 403', async () => {
@@ -111,16 +111,20 @@ describe('CORS headers on ordinary responses', () => {
 
   it('are on a 503 from the center', async () => {
     const token = tokenFor({ kind: 'status', status: 500 });
-    expectAuthError(await call({ path: `${API}/agent`, headers: { Authorization: bearer(token) } }), 503, MSG.centerUnavailable);
+    expectAuthError(
+      await call({ method: 'POST', path: `${API}/contracts/SYM/accept`, headers: { Authorization: bearer(token) } }),
+      503,
+      MSG.centerUnavailable,
+    );
   });
 
   it('are on a relayed upstream error, next to the pacing headers', async () => {
-    gateway.on('GET', '/proxy/my/agent', {
+    gateway.on('POST', '/proxy/my/contracts/SYM/accept', {
       status: 429,
       json: { error: { message: 'slow down' } },
       headers: { 'Retry-After': '7', 'X-RateLimit-Limit': '2', 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '2026-01-01T00:00:00Z' },
     });
-    const res = await call({ path: `${API}/agent`, headers: { Authorization: bearer(readerToken()) } });
+    const res = await call({ method: 'POST', path: `${API}/contracts/SYM/accept`, headers: { Authorization: bearer(writerToken()) } });
     expectText(res, 429, 'slow down', {
       headers: {
         'retry-after': '7',

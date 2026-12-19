@@ -64,10 +64,10 @@ const FORGED = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJwcm9iZSIsInNjb3Bl
 const PROBE_ID = "PROBE-NOT-A-REAL-ID";
 // The events that mean one automation cycle read agent-service with its machine token, by the mode the
 // autopilot reports (automation-service src/scheduler.ts and src/anomalyScheduler.ts):
-//   shadow: planner_shadow_assignment. runShadowCycle writes one per tick, after GET /ships/{symbol} on
+//   shadow: planner_shadow_assignment. runShadowCycle writes one per tick, after GET /copy/ships/{symbol} on
 //           agent-service.
-//   live:   agent_credits_snapshot (maybeSnapshotCredits: GET /agent on agent-service, every anomaly tick
-//           while armed live) or planner_assignment (assignTarget, after GET /ships/{symbol}; only when the
+//   live:   agent_credits_snapshot (maybeSnapshotCredits: GET /copy/agent on agent-service, every anomaly tick
+//           while armed live) or planner_assignment (assignTarget, after GET /copy/ships/{symbol}; only when the
 //           ship is idle).
 // Each follows an M2M-authenticated read, so the token went through introspection. Shadow writes no
 // agent_credits_snapshot and live no planner_shadow_assignment: only the reported mode's events count.
@@ -216,8 +216,8 @@ export async function run(argv, env, write = (line) => process.stdout.write(line
       return `200 json ${shape(res.json)}`;
     });
   }
-  check("health", "OPTIONS /api/agent/v1/agent allows the Authorization header (CORS preflight)", async () => {
-    const res = await call("OPTIONS", "/api/agent/v1/agent", { origin: base });
+  check("health", "OPTIONS /api/agent/v1/transactions allows the Authorization header (CORS preflight)", async () => {
+    const res = await call("OPTIONS", "/api/agent/v1/transactions", { origin: base });
     expectStatus(res, [200, 204]);
     const allowed = (res.headers.get("access-control-allow-headers") || "").toLowerCase();
     if (!allowed.split(/\s*,\s*/).includes("authorization")) fail("Access-Control-Allow-Headers does not list Authorization");
@@ -245,30 +245,7 @@ export async function run(argv, env, write = (line) => process.stdout.write(line
     if (!Array.isArray(res.json) || res.json.length !== 0) fail(`wanted [], got ${shape(res.json)}`);
     return "200 json array(0)";
   });
-  for (const path of ["current-agent", "agent", "ships", "contracts"]) {
-    check("public reads, anonymous", `GET /api/agent/v1/${path} is a 401 without a header`, async () => {
-      const res = await call("GET", `/api/agent/v1/${path}`);
-      expectStatus(res, 401);
-      expectJson(res);
-      if (!res.json?.error) fail("401 without the {error:{message}} envelope");
-      return "401 json members: error";
-    });
-  }
-
-  // Signed in: the live reads through st-gateway to SpaceTraders. Read only.
-  for (const path of ["current-agent", "agent", "ships", "contracts"]) {
-    check(
-      "reads, signed in",
-      `GET /api/agent/v1/${path} with the operator's session`,
-      async () => {
-        const res = await call("GET", `/api/agent/v1/${path}`, { token: operator });
-        expectStatus(res, 200, res.status === 503 ? " (503: auth-service could not be asked, or the new image cannot reach it)" : res.status === 401 ? " (401: the token is expired or auth-service rejected it)" : "");
-        expectJson(res);
-        return `200 json ${shape(res.json)}`;
-      },
-      { needs: needsOperator },
-    );
-  }
+  // Signed in: a public read with the operator's session. The live reads are retired (meta#306); the write group below covers the 401s.
   check(
     "reads, signed in",
     "GET /api/agent/v1/transactions?limit=1 with the operator's session",
@@ -354,9 +331,9 @@ export async function run(argv, env, write = (line) => process.stdout.write(line
   );
   check(
     "write path authz (nothing can move)",
-    "GET /api/agent/v1/agent with the scopeless session is a 200 (reads need no scope)",
+    "GET /api/agent/v1/transactions?limit=1 with the scopeless session is a 200 (reads need no scope)",
     async () => {
-      const res = await call("GET", "/api/agent/v1/agent", { token: noScope });
+      const res = await call("GET", "/api/agent/v1/transactions?limit=1", { token: noScope });
       expectStatus(res, 200);
       return "200";
     },
@@ -464,7 +441,7 @@ export async function run(argv, env, write = (line) => process.stdout.write(line
     "  3. its log has no introspection or gateway failure after the deploy:  docker logs --since 30m agent-service 2>&1 | grep -ciE 'error|503|refus'   (read what matches; the log never holds a token)",
     "  4. automation-service's M2M token goes through introspection: its calls to agent-service (reads every cycle, writes when it trades) must not fail:  docker logs --since 30m automation-service 2>&1 | grep -ciE '401|403|503'   (read what matches; the log never holds a token)",
     "  5. fleet-service's POST /contracts/{id}/deliveries with the forwarded bearer: do one delivery (or watch the next), then GET /api/agent/v1/contracts/{id}/deliveries (public) shows the new row, and fleet-service's log shows no 401/403 from agent-service.",
-    "  6. st-gateway's token fetch (unaffected): a 200 from GET /api/agent/v1/current-agent above proves it, since without a credential the gateway answers 503.",
+    "  6. st-gateway's token fetch (unaffected): proved by navigation's operator waypoint read in the auth-service probe (a 503 there means st-gateway has no credential), and by vault_token_gets > 0 on st-gateway; no agent-service route is needed for it.",
     "  7. Swagger (the image-identity check from outside; skipped without AGENT_DIRECT_URL):  curl -s http://127.0.0.1:80/api/agent/swagger/swagger-ui-init.js | grep -c 'Agent Info Service API'   (expect 1 or more; and  curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:80/api/agent/swagger/swagger-initializer.js  must print 404)",
     "  8. not probed: ai-service (parked, not deployed). Rollback target, if any check is red:  imageTag=sha-65bb4b28b5392a370b6d011cdaa4aa831f739157  (the last Go image; see the PR description for the full command)",
   ];

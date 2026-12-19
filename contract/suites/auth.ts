@@ -12,7 +12,7 @@ import { expectAuthError, expectJson, MSG } from '../harness/expect.ts';
 import type { CenterBehaviour } from '../harness/stubs.ts';
 import { API, bearer, call, center, gateway, readerToken, tokenFor, uid, writerToken } from '../harness/world.ts';
 import * as p from '../fixtures/payloads.ts';
-import { allRoutes, localRoutes, scriptUpstream, upstreamRoutes } from '../fixtures/routes.ts';
+import { acceptRoute, allRoutes, localRoutes, scriptUpstream, upstreamRoutes } from '../fixtures/routes.ts';
 
 function bodyOf(route: { body?: unknown }): string | undefined {
   return route.body === undefined ? undefined : JSON.stringify(route.body);
@@ -20,7 +20,7 @@ function bodyOf(route: { body?: unknown }): string | undefined {
 
 describe('tiers, per route', () => {
   const sym = 'AUTH-SYM';
-  const routes = [...upstreamRoutes(sym), ...localRoutes(sym)].filter((r) => r.tier === 'read' || r.tier === 'write');
+  const routes = [...upstreamRoutes(sym), ...localRoutes(sym)].filter((r) => r.tier === 'write');
 
   for (const r of routes) {
     describe(r.id, () => {
@@ -56,34 +56,19 @@ describe('tiers, per route', () => {
         assert.deepEqual(gateway.requests, []);
       });
 
-      if (r.tier === 'write') {
-        it('a valid session without fleet:control: 403, before the body is read', async () => {
-          for (const body of [bodyOf(r), 'not json', '{']) {
-            const token = tokenFor({ kind: 'active', scope: 'fleet:read other' });
-            const res = await call({ method: r.method, path: r.path, headers: { Authorization: bearer(token) }, body });
-            expectAuthError(res, 403, MSG.missingScope);
-          }
-          assert.deepEqual(gateway.requests, []);
-        });
+      it('a valid session without fleet:control: 403, before the body is read', async () => {
+        for (const body of [bodyOf(r), 'not json', '{']) {
+          const token = tokenFor({ kind: 'active', scope: 'fleet:read other' });
+          const res = await call({ method: r.method, path: r.path, headers: { Authorization: bearer(token) }, body });
+          expectAuthError(res, 403, MSG.missingScope);
+        }
+        assert.deepEqual(gateway.requests, []);
+      });
 
-        it('an invalid body without a session is a 401, not a 400', async () => {
-          const res = await call({ method: r.method, path: r.path, body: 'not json' });
-          expectAuthError(res, 401, MSG.missingToken);
-        });
-      } else {
-        it('a session with no scopes at all is enough', async () => {
-          scriptUpstream(gateway, r);
-          const res = await call({ method: r.method, path: r.path, headers: { Authorization: bearer(readerToken()) } });
-          assert.equal(res.status, 200);
-        });
-
-        it('a session with unrelated scopes is enough', async () => {
-          scriptUpstream(gateway, r);
-          const token = tokenFor({ kind: 'active', scope: 'something:else' });
-          const res = await call({ method: r.method, path: r.path, headers: { Authorization: bearer(token) } });
-          assert.equal(res.status, 200);
-        });
-      }
+      it('an invalid body without a session is a 401, not a 400', async () => {
+        const res = await call({ method: r.method, path: r.path, body: 'not json' });
+        expectAuthError(res, 401, MSG.missingToken);
+      });
     });
   }
 });
@@ -102,16 +87,6 @@ describe('what counts as a credential', () => {
     ['two Authorization lines', ['Bearer abc', 'Bearer def']],
     ['two lines, the second empty', ['Bearer abc', '']],
   ];
-
-  describe('on a read route, none of these is one (401 without asking the center)', () => {
-    for (const [name, value] of NO_CREDENTIAL) {
-      it(name, async () => {
-        const res = await call({ path: `${API}/agent`, headers: { Authorization: value } });
-        expectAuthError(res, 401, MSG.missingToken);
-        assert.deepEqual(center.calls, []);
-      });
-    }
-  });
 
   describe('on a public route, none of these is one either: the caller is a visitor', () => {
     for (const [name, value] of NO_CREDENTIAL) {
@@ -136,11 +111,12 @@ describe('what counts as a credential', () => {
   describe('the scheme is case-insensitive and the whitespace is not part of the token', () => {
     for (const make of [(t: string) => `Bearer ${t}`, (t: string) => `bearer ${t}`, (t: string) => `BEARER ${t}`, (t: string) => `bEaReR ${t}`, (t: string) => `Bearer    ${t}`, (t: string) => `Bearer\t${t}`]) {
       it(JSON.stringify(make('T')), async () => {
-        const token = readerToken();
+        const token = writerToken();
         const header = make(token);
-        gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-        const res = await call({ path: `${API}/agent`, headers: { Authorization: header } });
-        expectJson(res, 200, p.agent());
+        const route = acceptRoute(uid('CASE'));
+        scriptUpstream(gateway, route);
+        const res = await call({ method: 'POST', path: route.path, headers: { Authorization: header } });
+        expectJson(res, 200, route.expected);
         assert.equal(center.callsFor(token).length, 1, 'the center is asked about the bare token');
         assert.equal(gateway.requests[0]?.headers['authorization'], header, 'the header is forwarded verbatim');
       });
@@ -322,7 +298,7 @@ describe('the center\'s answer', () => {
     it(`${name}: 503, the one sentence for every failure`, async () => {
       const token = tokenFor(behaviour);
       const started = Date.now();
-      const res = await call({ path: `${API}/agent`, headers: { Authorization: bearer(token) } });
+      const res = await call({ method: 'POST', path: `${API}/contracts/X/accept`, headers: { Authorization: bearer(token) } });
       expectAuthError(res, 503, MSG.centerUnavailable);
       assert.deepEqual(gateway.requests, []);
       if (behaviour.kind === 'hang' || behaviour.kind === 'delay') {
@@ -348,7 +324,7 @@ describe('the center\'s answer', () => {
   for (const [name, behaviour] of inactive) {
     it(`an inactive answer ${name}: 401`, async () => {
       expectAuthError(
-        await call({ path: `${API}/agent`, headers: { Authorization: bearer(tokenFor(behaviour)) } }),
+        await call({ method: 'POST', path: `${API}/contracts/X/accept`, headers: { Authorization: bearer(tokenFor(behaviour)) } }),
         401,
         MSG.invalidSession,
       );
@@ -368,15 +344,14 @@ describe('the center\'s answer', () => {
   ];
   for (const [name, behaviour] of served) {
     it(`an active answer ${name}: the request is served`, async () => {
-      gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-      const res = await call({ path: `${API}/agent`, headers: { Authorization: bearer(tokenFor(behaviour)) } });
-      expectJson(res, 200, p.agent());
+      const res = await call({ path: `${API}/transactions?shipSymbol=${uid('SRV')}`, headers: { Authorization: bearer(tokenFor(behaviour)) } });
+      expectJson(res, 200, []);
     });
   }
 
   it('a redirect is not followed', async () => {
     const token = tokenFor({ kind: 'redirect', location: '/elsewhere' });
-    await call({ path: `${API}/agent`, headers: { Authorization: bearer(token) } });
+    await call({ method: 'POST', path: `${API}/contracts/X/accept`, headers: { Authorization: bearer(token) } });
     assert.equal(center.calls.length, 1);
     assert.deepEqual(center.strays, []);
   });
@@ -385,8 +360,7 @@ describe('the center\'s answer', () => {
 describe('the request to the center', () => {
   it('is one POST per inbound request, form encoded, with the secret in a header', async () => {
     const token = readerToken();
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-    await call({ path: `${API}/agent`, headers: { Authorization: bearer(token) } });
+    await call({ path: `${API}/transactions?shipSymbol=${uid('ONE')}`, headers: { Authorization: bearer(token) } });
     assert.equal(center.calls.length, 1);
     const c = center.calls[0]!;
     assert.equal(c.method, 'POST');
@@ -402,22 +376,11 @@ describe('the request to the center', () => {
   it('percent-encodes the token as a form value and sends nothing in the URL', async () => {
     const symbols = 'a+b/c=d~e.f-g_h:i%j';
     const token = center.token({ kind: 'active' }, symbols);
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-    await call({ path: `${API}/agent`, headers: { Authorization: bearer(token) } });
+    await call({ path: `${API}/transactions?shipSymbol=${uid('ENC')}`, headers: { Authorization: bearer(token) } });
     const c = center.calls[0]!;
     assert.equal(c.url, '/auth/v1/introspect');
     assert.equal(c.body, `token=${encodeURIComponent(token)}`);
     assert.equal(new URLSearchParams(c.body).get('token'), token);
-  });
-
-  it('asks once for /current-agent, which calls the gateway three times', async () => {
-    const token = readerToken();
-    const route = upstreamRoutes('CUR').find((r) => r.id === 'GET /current-agent')!;
-    scriptUpstream(gateway, route);
-    const res = await call({ path: route.path, headers: { Authorization: bearer(token) } });
-    assert.equal(res.status, 200);
-    assert.equal(center.calls.length, 1);
-    assert.equal(gateway.requests.length, 3);
   });
 
   it('asks once for a write, and not at all for the preflight that precedes it', async () => {
@@ -432,14 +395,13 @@ describe('the request to the center', () => {
 
   it('does not cache: the same token is asked about again', async () => {
     const token = readerToken();
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-    for (let i = 0; i < 3; i++) await call({ path: `${API}/agent`, headers: { Authorization: bearer(token) } });
+    for (let i = 0; i < 3; i++) await call({ path: `${API}/transactions?shipSymbol=${uid('NC')}`, headers: { Authorization: bearer(token) } });
     assert.equal(center.callsFor(token).length, 3);
   });
 
   it('does not retry a failure', async () => {
     const token = tokenFor({ kind: 'status', status: 500 });
-    await call({ path: `${API}/agent`, headers: { Authorization: bearer(token) } });
+    await call({ path: `${API}/transactions?shipSymbol=${uid('NR')}`, headers: { Authorization: bearer(token) } });
     assert.equal(center.callsFor(token).length, 1);
   });
 
@@ -511,13 +473,6 @@ describe('a center that refuses connections', () => {
     }
   }
 
-  it('a read route with a token is a 503', () =>
-    refusing(async () => {
-      const res = await call({ path: `${API}/agent`, headers: { Authorization: bearer(readerToken()) } });
-      expectAuthError(res, 503, MSG.centerUnavailable);
-      assert.deepEqual(gateway.requests, []);
-    }));
-
   it('a write route with a token is a 503', () =>
     refusing(async () => {
       const res = await call({ method: 'POST', path: `${API}/contracts/X/accept`, headers: { Authorization: bearer(writerToken()) } });
@@ -535,9 +490,9 @@ describe('a center that refuses connections', () => {
       expectJson(await call({ path: `${API}/transactions?shipSymbol=${uid('RF')}` }), 200, []);
     }));
 
-  it('a read route without a token is a 401: nobody needs to be asked', () =>
+  it('a write route without a token is a 401: nobody needs to be asked', () =>
     refusing(async () => {
-      expectAuthError(await call({ path: `${API}/agent` }), 401, MSG.missingToken);
+      expectAuthError(await call({ method: 'POST', path: `${API}/contracts/X/accept` }), 401, MSG.missingToken);
     }));
 
   it('health still answers 200', () =>
@@ -546,8 +501,7 @@ describe('a center that refuses connections', () => {
     }));
 
   it('and the center is used again once it is back', async () => {
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-    const res = await call({ path: `${API}/agent`, headers: { Authorization: bearer(readerToken()) } });
-    expectJson(res, 200, p.agent());
+    const res = await call({ path: `${API}/transactions?shipSymbol=${uid('BACK')}`, headers: { Authorization: bearer(readerToken()) } });
+    expectJson(res, 200, []);
   });
 });

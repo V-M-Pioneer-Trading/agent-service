@@ -175,10 +175,6 @@ export function data(value: Json): Record<string, Json> {
   return { data: value };
 }
 
-export function listOf(values: Json[]): Record<string, Json> {
-  return { data: values, meta: { total: values.length, page: 1, limit: 10 } };
-}
-
 // ---------------------------------------------------------------- zero values
 
 export const zeroAgent: Record<string, Json> = {
@@ -253,11 +249,3 @@ export const zeroContract: Record<string, Json> = {
   deadlineToAccept: ZERO_TIME,
 };
 
-/** Deep-set helper so a test can say "the same ship, but with this one member changed". */
-export function withPath(base: Record<string, Json>, path: string[], value: Json): Record<string, Json> {
-  const copy = structuredClone(base);
-  let cursor: Record<string, Json> = copy;
-  for (const key of path.slice(0, -1)) cursor = cursor[key] as Record<string, Json>;
-  cursor[path[path.length - 1] as string] = value;
-  return copy;
-}
