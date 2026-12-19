@@ -181,10 +181,9 @@ describe('redirects for paths that are not clean', () => {
 });
 
 describe('percent-decoding', () => {
-  it('routes on the decoded path: %61gent is agent', async () => {
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
-    const res = await call({ path: `${API}/%61gent`, headers: { Authorization: bearer(readerToken()) } });
-    expectJson(res, 200, p.agent());
+  it('routes on the decoded path: %74ransactions is transactions', async () => {
+    const res = await call({ path: `${API}/%74ransactions?shipSymbol=${uid('PCT')}` });
+    expectJson(res, 200, []);
   });
 
   it('routes on the decoded path once: %2561gent is the path /%61gent, which no route has [net-http-text]', async () => {
@@ -278,12 +277,12 @@ describe('percent-decoding', () => {
 
 describe('query strings', () => {
   it('are ignored on routes that do not read them and never forwarded to the gateway', async () => {
-    gateway.on('GET', '/proxy/my/agent', { json: p.data(p.agent()) });
+    gateway.on('POST', '/proxy/my/contracts/X/accept', { json: p.data(p.contractAndAgent('X', true)) });
     expectJson(
-      await call({ path: `${API}/agent?limit=5&x=%zz&y`, headers: { Authorization: bearer(readerToken()) } }),
+      await call({ method: 'POST', path: `${API}/contracts/X/accept?limit=5&x=%zz&y`, headers: { Authorization: bearer(writerToken()) } }),
       200,
-      p.agent(),
+      p.contractAndAgent('X', true),
     );
-    assert.equal(gateway.requests[0]?.url, '/proxy/my/agent');
+    assert.equal(gateway.requests[0]?.url, '/proxy/my/contracts/X/accept');
   });
 });

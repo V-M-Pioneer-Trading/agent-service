@@ -156,6 +156,11 @@ export function upstreamRoutes(sym: string): Route[] {
   ];
 }
 
+/** The route the suites use when any gateway call will do: one writer token, no body, a 200 with a contract and an agent. */
+export function acceptRoute(sym: string): Route {
+  return upstreamRoutes(sym).find((r) => r.id === 'POST /contracts/{contractId}/accept')!;
+}
+
 /** Every route of the service that is not an upstream proxy. */
 export function localRoutes(sym: string): Route[] {
   return [

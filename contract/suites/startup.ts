@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { send } from '../harness/http.ts';
 import type { RunningService } from '../harness/service.ts';
 import { defaultEnv, runToExit, startService } from '../harness/service.ts';
-import { bearer, center, gateway, readerToken } from '../harness/world.ts';
+import { bearer, center, gateway, writerToken } from '../harness/world.ts';
 import * as p from '../fixtures/payloads.ts';
 
 function stubs() {
@@ -92,25 +92,25 @@ describe('CORS_ALLOWED_ORIGIN', () => {
 describe('ST_GATEWAY_URL', () => {
   const base = () => defaultEnv(stubs()).ST_GATEWAY_URL as string;
 
-  async function agentThrough(url: string, target: string) {
-    gateway.on('GET', target, { json: p.data(p.agent()) });
+  async function acceptThrough(url: string, target: string) {
+    gateway.on('POST', target, { json: p.data(p.contractAndAgent('X', true)) });
     return withService({ ST_GATEWAY_URL: url }, (svc) =>
-      send(svc.baseUrl, { path: '/api/agent/v1/agent', headers: { Authorization: bearer(readerToken()) } }),
+      send(svc.baseUrl, { method: 'POST', path: '/api/agent/v1/contracts/X/accept', headers: { Authorization: bearer(writerToken()) } }),
     );
   }
 
   it('a trailing slash is trimmed, so the path is /proxy/... and not //proxy/...', async () => {
-    const res = await agentThrough(`${base()}/`, '/proxy/my/agent');
+    const res = await acceptThrough(`${base()}/`, '/proxy/my/contracts/X/accept');
     assert.equal(res.status, 200, res.text);
   });
 
   it('any number of trailing slashes are trimmed', async () => {
-    const res = await agentThrough(`${base()}////`, '/proxy/my/agent');
+    const res = await acceptThrough(`${base()}////`, '/proxy/my/contracts/X/accept');
     assert.equal(res.status, 200, res.text);
   });
 
   it('a path in the URL is kept as a prefix', async () => {
-    const res = await agentThrough(`${base()}/prefix/`, '/prefix/proxy/my/agent');
+    const res = await acceptThrough(`${base()}/prefix/`, '/prefix/proxy/my/contracts/X/accept');
     assert.equal(res.status, 200, res.text);
   });
 });

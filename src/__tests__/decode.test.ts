@@ -1,5 +1,5 @@
 import { hasUnencodable, UnencodableTime } from "../gateway/json";
-import { getMyContractResponse, getMyShipResponse, getMyShipsResponse } from "../gateway/schema";
+import { contractsPageSchema, shipsPageSchema } from "../gateway/schema";
 import { bool, DecodeError, decode, float64, foldName, int64, list, normaliseTime, struct, text, time, ZERO_TIME, type Schema } from "../gateway/decode";
 
 const decodeAs = <S extends Schema>(schema: S, body: string) => decode(schema, Buffer.from(body));
@@ -37,14 +37,14 @@ describe("null resets a list, and only a list", () => {
     expect(dec(thing, '{"sub":{"n":4},"sub":null,"id":"a","id":null,"count":5,"count":null}')).toMatchObject({ sub: { n: 4n }, id: "a", count: 5n });
   });
   it("applies to data, cargo.inventory, modules, mounts, deposits and terms.deliver", () => {
-    const ship = decodeAs(getMyShipsResponse, '{"data":[{"modules":[{}],"modules":null,"mounts":[{"deposits":["x"],"deposits":null}],"cargo":{"inventory":[{}],"inventory":null}}],"data":null}');
+    const ship = decodeAs(shipsPageSchema, '{"data":[{"modules":[{}],"modules":null,"mounts":[{"deposits":["x"],"deposits":null}],"cargo":{"inventory":[{}],"inventory":null}}],"data":null}');
     expect(ship.data).toBeNull();
-    const one = decodeAs(getMyShipResponse, '{"data":{"modules":[{}],"modules":null,"mounts":[{"deposits":["x"],"deposits":null}],"mounts":[{"deposits":["x"],"deposits":null}],"cargo":{"inventory":[{}],"inventory":null}}}').data;
-    expect(one.modules).toBeNull();
-    expect(one.cargo.inventory).toBeNull();
-    expect(one.mounts?.[0]?.deposits).toBeNull();
-    const contract = decodeAs(getMyContractResponse, '{"data":{"terms":{"deliver":[{}],"deliver":null}}}').data;
-    expect(contract.terms.deliver).toBeNull();
+    const one = decodeAs(shipsPageSchema, '{"data":[{"modules":[{}],"modules":null,"mounts":[{"deposits":["x"],"deposits":null}],"mounts":[{"deposits":["x"],"deposits":null}],"cargo":{"inventory":[{}],"inventory":null}}]}').data?.[0];
+    expect(one?.modules).toBeNull();
+    expect(one?.cargo.inventory).toBeNull();
+    expect(one?.mounts?.[0]?.deposits).toBeNull();
+    const contract = decodeAs(contractsPageSchema, '{"data":[{"terms":{"deliver":[{}],"deliver":null}}]}').data?.[0];
+    expect(contract?.terms.deliver).toBeNull();
   });
 });
 
@@ -118,8 +118,45 @@ describe("floats are float64, read like Go's strconv.ParseFloat", () => {
   });
   it("a worn ship decodes: condition and integrity are fractions on frame, reactor and engine", () => {
     const part = '{"condition":0.999,"integrity":0.5}';
-    const ship = dec(getMyShipResponse, `{"data":{"symbol":"RADOMSKY-1","frame":${part},"reactor":${part},"engine":${part}}}`).data;
-    for (const c of [ship.frame, ship.reactor, ship.engine]) expect([c.condition, c.integrity]).toEqual([0.999, 0.5]);
+    const ship = dec(shipsPageSchema, `{"data":[{"symbol":"RADOMSKY-1","frame":${part},"reactor":${part},"engine":${part}}]}`).data?.[0];
+    for (const c of [ship?.frame, ship?.reactor, ship?.engine]) expect([c?.condition, c?.integrity]).toEqual([0.999, 0.5]);
+  });
+});
+
+// The decoding of ships and contracts, once pinned by the contract suite's reads of GET /ships and /contracts
+// (retired with those routes, meta#306). The reconcile still reads both through these page schemas.
+describe("the pages the reconcile reads (shipsPageSchema, contractsPageSchema)", () => {
+  it.each([
+    ["ships", shipsPageSchema],
+    ["contracts", contractsPageSchema],
+  ] as const)("%s: order is kept, meta is read and dropped, an empty list is [] and a missing or null one is null", (_name, schema) => {
+    expect(dec(schema, '{"data":[{"id":"a"},{"id":"b"},{"id":"c"}],"meta":{"total":3,"page":1,"limit":20}}').data).toHaveLength(3);
+    expect(dec(schema, '{"data":[],"meta":{"total":0,"page":1,"limit":20}}').data).toEqual([]);
+    for (const body of ['{"meta":{"total":0}}', '{"data":null}', "{}", "", "null"]) expect(dec(schema, body).data).toBeNull();
+  });
+  it.each([
+    ["ships", shipsPageSchema],
+    ["contracts", contractsPageSchema],
+  ] as const)("%s: a null element is a zero element", (_name, schema) => {
+    const page = dec(schema, '{"data":[null,{}]}');
+    expect(page.data).toHaveLength(2);
+    expect(page.data?.[0]).toEqual(page.data?.[1]);
+  });
+  it.each([
+    ["ships", shipsPageSchema],
+    ["contracts", contractsPageSchema],
+  ] as const)("%s: a data member that is not a list, and a malformed meta, are errors", (_name, schema) => {
+    for (const body of ['{"data":{}}', '{"data":[1]}', '{"data":[],"meta":{"total":"x"}}', '{"data":[],"meta":[]}']) {
+      expect(() => dec(schema, body)).toThrow(DecodeError);
+    }
+  });
+  it("every time in a ship is treated alike: normalised, the offset kept", () => {
+    const ship = dec(
+      shipsPageSchema,
+      '{"data":[{"nav":{"route":{"arrival":"2026-01-02T03:04:05.500Z"}},"fuel":{"consumed":{"timestamp":"2026-01-02T05:04:05+02:00"}}}]}',
+    ).data?.[0];
+    expect(ship?.nav.route.arrival).toBe("2026-01-02T03:04:05.5Z");
+    expect(ship?.fuel.consumed.timestamp).toBe("2026-01-02T05:04:05+02:00");
   });
 });
 
