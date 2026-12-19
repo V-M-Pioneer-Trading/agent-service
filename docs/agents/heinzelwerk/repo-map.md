@@ -18,16 +18,16 @@ Verified against 0502eba 2026-10-29.
 - Existing docs: `README.md`, `CLAUDE.md`, `contract/README.md`, `contract/fixtures/SOURCE.txt`; no docs outside `docs/agents/` (verified 2026-10-29 @ 0502eba: `git ls-tree -r --name-only origin/main | grep '^docs/'` → no output).
 
 ## Entry points and auth
-- Every route is in `routePolicy`. `src/auth.ts:22-44`
-- An unlisted route, or `none`/`ignore` on a mutating method, throws at startup. `src/auth.ts:65-70`; app also `secured()` `src/server.ts:128`
-- `session`: the six live reads, GET `/api/agent/v1/{current-agent,agent,ships,ships/:shipSymbol,contracts,contracts/:contractId}` (they call the game; no reader of ours uses them). `src/auth.ts:26-31`
-- `fleet:control` (`src/auth.ts:15`): POST contracts/:id/{accept,fulfill}, ships/purchase, ships/:sym/{purchase,sell}, contracts/:id/deliveries (meta#71). `src/auth.ts:34-39`
+- Every route is in `routePolicy`. `src/auth.ts:22-46`
+- An unlisted route, or `none`/`ignore` on a mutating method, throws at startup. `src/auth.ts:66-72`; app also `secured()` `src/server.ts:128`
+- No route is `session`: the six live reads (GET `current-agent`, `agent`, `ships`, `ships/:s`, `contracts`, `contracts/:id`) were retired in meta#306 and answer 404 `404 page not found\n` (`src/__tests__/app.test.ts`).
+- `fleet:control` (`src/auth.ts:15`): POST contracts/:id/{accept,fulfill}, ships/purchase, ships/:sym/{purchase,sell}, contracts/:id/deliveries (meta#71), copy/reconcile, copy/apply. `src/auth.ts:27-32,40-41`
 - Verification is a question to auth-service via clerk-client; `AUTH_INTROSPECTION_*` required, process exits before the DB wait. `src/config.ts:184-188`, `src/server.ts:200-203`
 
 ## Unauthenticated routes
 - GET `/health`, GET `/api/agent/health`: `ignore`. `src/auth.ts:23-24`
 - `/api/agent/swagger/` (GET/HEAD, page and whitelisted assets): `ignoreCredentials`; bare path and other methods 404. `src/swagger.ts:94`, `src/swagger.ts:63-66`
-- GET `contracts/:id/deliveries`, GET `/transactions` and the six stored-copy reads (GET `/copy`, `/copy/agent`, `/copy/ships`, `/copy/ships/:shipSymbol`, `/copy/contracts`, `/copy/differences`, public since meta#199): `none`, served from MySQL to anyone, never the game; a bad presented token is 401, no copy yet is 503. `src/auth.ts:41-46,51-52`, `src/__tests__/policy.test.ts`
+- GET `contracts/:id/deliveries`, GET `/transactions` and the six stored-copy reads (GET `/copy`, `/copy/agent`, `/copy/ships`, `/copy/ships/:shipSymbol`, `/copy/contracts`, `/copy/differences`, public since meta#199): `none`, served from MySQL to anyone, never the game; a bad presented token is 401, no copy yet is 503. `src/auth.ts:34-39,44-45`, `src/__tests__/policy.test.ts`
 - Any OPTIONS: CORS middleware answers 204 before auth. `src/http/cors.ts:16-19`, `src/server.ts:155`
 
 ## Money paths

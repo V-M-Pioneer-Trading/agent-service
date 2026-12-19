@@ -7,8 +7,8 @@ of its own**: the caller sends a Clerk session or machine token, auth-service ve
 service relays it verbatim to st-gateway, and st-gateway injects the agent's SpaceTraders token.
 That single fact explains most of the design —
 including why the two history endpoints need no session at all (they never touch SpaceTraders).
-The live read routes need a signed-in session but no particular permission (the stored-copy reads and the two history reads are public): the tier auth-design.md
-decision 18 set before st-gateway injected the token, and decision 21 kept.
+Every read is public (the stored copy and the two history reads come from our MySQL); the live read routes that asked the game
+for a signed-in session were retired in meta#306. Writes need `fleet:control`.
 
 What the service *does* keep is history. Ship purchases, cargo purchases and cargo sells are
 the actions that spend or earn credits, so they are owned here rather than in fleet-service,
@@ -226,12 +226,6 @@ they are not part of the resource API's compatibility surface.
 |---|---|---|---|
 | GET | `/health` | ignore | Also mounted at `/api/agent/health`, because production's CloudFront only routes paths matching a configured pattern |
 | GET | `/api/agent/swagger/` | ignore | Swagger UI. `GET`/`HEAD` only |
-| GET | `/current-agent` | read | Bundle of agent + ships + contracts in one call |
-| GET | `/agent` | read | |
-| GET | `/ships` | read | |
-| GET | `/ships/{shipSymbol}` | read | |
-| GET | `/contracts` | read | |
-| GET | `/contracts/{contractId}` | read | |
 | POST | `/contracts/{contractId}/accept` | write | Persists the resulting contract state |
 | POST | `/contracts/{contractId}/fulfill` | write | Persists the resulting contract state |
 | POST | `/ships/purchase` | write | Body `{ shipType, waypointSymbol }`; records a `SHIP_PURCHASE` |
@@ -241,7 +235,7 @@ they are not part of the resource API's compatibility surface.
 | GET | `/contracts/{contractId}/deliveries` | public | Oldest first |
 | GET | `/transactions` | public | Newest first; `shipSymbol`, `type`, `limit` filters |
 | GET | `/copy` | public | How the stored copy stands: `{ lastReconciledAt, reconciling, startedAt, latestDifferenceId }` |
-| GET | `/copy/agent`, `/copy/ships`, `/copy/ships/{shipSymbol}`, `/copy/contracts` | public | The stored copy, same shapes as the live reads, never a call to the game; 503 + `Retry-After: 10` before the first reconcile |
+| GET | `/copy/agent`, `/copy/ships`, `/copy/ships/{shipSymbol}`, `/copy/contracts` | public | The stored copy (`Agent`, `Ship`, `Contract`), never a call to the game; 503 + `Retry-After: 10` before the first reconcile |
 | GET | `/copy/differences?after=<id>` | public | What reconciles found different, id ascending, at most 100 |
 | POST | `/copy/reconcile` | write | Compares the copy with the game and takes the game's value; joins a running one; answers `{ lastReconciledAt }` |
 | POST | `/copy/apply` | write | Internal; fleet-service forwards each action's answer so the copy follows without a read. 204 |
@@ -320,7 +314,7 @@ contracts); the walk has no page cap and ends itself (ids deduplicated, a page w
 when it falls short of the total the reconcile fails and writes nothing.
 
 This service never starts a reconcile by itself: no boot reconcile, no timer. automation-service's check loop and the operator's
-button call `POST /copy/reconcile`. The six live read routes are unchanged and still ask the game; the `/copy` reads never do.
+button call `POST /copy/reconcile`, the only route that reads the game; the `/copy` reads never do (the live read routes were retired in meta#306).
 
 A walk whose `meta.total` changes between two of its pages fails the reconcile (a row can move to a page already read and be
 missed while the count still adds up); nothing is written, and the next reconcile starts over.
@@ -399,12 +393,6 @@ Things this implementation deliberately does not do, and honest gaps.
 * **History writes are best-effort.** A purchase that succeeds upstream but fails to persist
   returns 200 and logs the failure. The game state cannot be rolled back, so the history is
   allowed to be incomplete; there is no retry, no outbox, and no reconciliation job.
-* **`GET /current-agent` makes three sequential reads upstream, and the contracts read is itself paged.** They could run concurrently,
-  but running them in series keeps this endpoint's footprint in st-gateway's shared rate budget
-  predictable. SpaceTraders pages `/my/contracts`, so `GET /contracts` and the contracts of `/current-agent` follow the
-  pages: one bare request, and when its `meta.total` is larger than the page, `ceil(total / 20)` more at `limit=20`
-  (45 contracts: four requests; 300: sixteen). Every request spends the shared rate budget, so a long game's read costs
-  more than a short one's, and the worst-case latency grows with it: one single-call timeout per request.
 * **Error bodies are not one shape.** Auth rejections are JSON; validation and upstream errors
   are plain text. Unifying them would change the wire format for existing consumers.
 * **An upstream 401 is indistinguishable at the status-code level from an invalid session.** It means st-gateway's injected credential was rejected (auth-service has no
