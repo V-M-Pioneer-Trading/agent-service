@@ -154,7 +154,7 @@ export function copyScenarios(name: string, make: () => Promise<StoreHandle>): v
     });
 
     describe("a reconcile", () => {
-      it("60 ships and 250 contracts cost 17 requests; both reads then answer whole with none, also over ten minutes of dashboard polls", async () => {
+      it("60 ships and 250 contracts cost 17 requests; both reads then answer whole with none", async () => {
         await load(names(60).map((s) => ship(s)), Array.from({ length: 250 }, (_, i) => contract(`C-${String(i + 1)}`)));
         expect(h.game.requests).toEqual([
           "GET /proxy/my/agent",
@@ -162,20 +162,27 @@ export function copyScenarios(name: string, make: () => Promise<StoreHandle>): v
           ...Array.from({ length: 13 }, (_, i) => `GET /proxy/my/contracts?page=${String(i + 1)}&limit=20`),
         ]);
 
+        expect(((await h.get("/copy/ships")).body as Json[]).map((s) => s.symbol)).toEqual(names(60));
+        expect(((await h.get("/copy/contracts")).body as Json[]).length).toBe(250);
+      });
+
+      // Reads never look at the clock, so one minute of polls proves what ten did, and the whole-size read is the test above. Ten minutes at 60 ships and 250 contracts in one test cost 1.9 s idle and over 5 s under load (meta#333).
+      it("dashboard polls over one minute against a small fleet cost no game request", async () => {
+        await load(names(8).map((s) => ship(s)), Array.from({ length: 10 }, (_, i) => contract(`C-${String(i + 1)}`)));
         const before = gameRequests();
         const counts = { agent: 0, ships: 0, contracts: 0, ship: 0 };
-        // The dashboard's intervals: agent 20 s, ships 12 s, contracts 30 s, one ship 5 s, for ten minutes.
-        for (let second = 0; second < 600; second++) {
+        // The dashboard's intervals: agent 20 s, ships 12 s, contracts 30 s, one ship 5 s, for one minute.
+        for (let second = 0; second < 60; second++) {
           if (second % 20 === 0) {
             expect((await h.get("/copy/agent")).status).toBe(200);
             counts.agent++;
           }
           if (second % 12 === 0) {
-            expect(((await h.get("/copy/ships")).body as Json[]).length).toBe(60);
+            expect(((await h.get("/copy/ships")).body as Json[]).length).toBe(8);
             counts.ships++;
           }
           if (second % 30 === 0) {
-            expect(((await h.get("/copy/contracts")).body as Json[]).length).toBe(250);
+            expect(((await h.get("/copy/contracts")).body as Json[]).length).toBe(10);
             counts.contracts++;
           }
           if (second % 5 === 0) {
@@ -184,10 +191,10 @@ export function copyScenarios(name: string, make: () => Promise<StoreHandle>): v
           }
           h.advance(1000);
         }
-        expect(counts).toEqual({ agent: 30, ships: 50, contracts: 20, ship: 120 });
+        expect(counts).toEqual({ agent: 3, ships: 5, contracts: 2, ship: 12 });
         expect(gameRequests() - before).toBe(0);
         const order = ((await h.get("/copy/ships")).body as Json[]).map((s) => s.symbol);
-        expect(order).toEqual(names(60));
+        expect(order).toEqual(names(8));
       });
 
       it("1,100 contracts and no ships complete: past any cap, an empty fleet is [] and not an error", async () => {
