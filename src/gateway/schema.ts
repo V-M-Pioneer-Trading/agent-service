@@ -158,6 +158,10 @@ export const shipyardPartsSchema = struct({ agent: agentSchema, ship: shipSchema
 export const mountPartsSchema = struct({ agent: agentSchema, mounts: mountsSchema, cargo: cargoSchema, transaction: transactionOf });
 /** install and remove a module. */
 export const modulePartsSchema = struct({ agent: agentSchema, modules: modulesSchema, cargo: cargoSchema, transaction: transactionOf });
+/** chart and scrap: the credit change and the transaction that names the ship. */
+export const creditPartsSchema = struct({ agent: agentSchema, transaction: transactionOf });
+/** repair: the whole ship after, the agent and the transaction. */
+export const repairPartsSchema = struct({ agent: agentSchema, ship: shipSchema, transaction: transactionOf });
 /** transfer: the sender's cargo; the receiver is told by the request. */
 export const transferPartsSchema = struct({ cargo: cargoSchema });
 /** transfer's request body. */
