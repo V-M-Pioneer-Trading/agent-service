@@ -325,7 +325,12 @@ with `fleet:control` can still write the copy through `/copy/apply` (a ship that
 agent's credits) until the next reconcile corrects it and records a difference; `fleet:control` already spends credits. The one
 exception is a negotiated offer (`POST /my/ships/{s}/negotiate/contract`): it is insert-only, so an answer whose contract has no id,
 is accepted or fulfilled, or has an id the copy already holds writes nothing, and no caller can replace a stored contract through that
-path. Jettison (`POST /my/ships/{s}/jettison`) replaces the named ship's cargo, like transfer's sender side. An exact
+path. Jettison (`POST /my/ships/{s}/jettison`) replaces the named ship's cargo, like transfer's sender side. The second hand actions
+(meta#344): siphon and refine change cargo and cooldown, the three scans (`scan/systems`, `scan/waypoints`, `scan/ships`) only the
+cooldown (what a scan finds is not stored here), chart only the agent (its reward). Repair replaces the whole ship of a row the copy
+already has and never inserts one; scrap deletes the ship's row, and the copy then ignores later answers for it. Both write only when
+the answer's transaction names the path's ship (a repair's `ship.symbol` must too), and scrap deletes nothing from an answer older than
+the row. Known limit: a reconcile that read the ship before the scrap and settles after puts it back until the next reconcile. An exact
 duplicate delivery of one transfer answer (same `receivedAt`) applies the receiver's units twice: fleet-service sends each answer once
 with no retry, and a strict comparison would drop a real second transfer in the same millisecond. An answer is dropped only when
 older than its row.

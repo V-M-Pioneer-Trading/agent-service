@@ -493,6 +493,103 @@ export function copyScenarios(name: string, make: () => Promise<StoreHandle>): v
         expect(gameRequests()).toBe(before);
       });
 
+      describe("the second hand actions (meta#344)", () => {
+        const cooldownOf = (symbol: string): Json => ({ shipSymbol: symbol, totalSeconds: 70, remainingSeconds: 70, expiration: iso(h.time.now + 70_000) });
+        const txOf = (symbol: string): Json => ({ ...tx, shipSymbol: symbol, tradeSymbol: "", type: "REPAIR" });
+        const noShip = async (symbol: string): Promise<boolean> => (await h.get(`/copy/ships/${symbol}`)).status === 404;
+
+        it("siphon and refine give cargo and cooldown; no game read follows", async () => {
+          const before = await loaded();
+          await h.apply("POST", "/my/ships/S-1/siphon", { siphon: {}, cooldown: cooldownOf("S-1"), cargo: cargo(14, [line("IRON", 10), line("HYDROCARBON", 4)]), events: [] });
+          let s = await h.ship("S-1");
+          expect([((s.cargo as Json).inventory as Json[]).map((l) => l.symbol), (s.cooldown as Json).remainingSeconds]).toEqual([["IRON", "HYDROCARBON"], 70]);
+          await h.apply("POST", "/my/ships/S-1/refine", { cargo: cargo(10, [line("IRON", 10)]), cooldown: cooldownOf("S-1"), produced: [], consumed: [] });
+          s = await h.ship("S-1");
+          expect(((s.cargo as Json).units)).toBe(10);
+          expect(gameRequests()).toBe(before);
+        });
+
+        it("scan systems, waypoints and ships each give the cooldown only", async () => {
+          const before = await loaded();
+          for (const kind of ["systems", "waypoints", "ships"]) {
+            h.advance(100_000);
+            await h.apply("POST", `/my/ships/S-1/scan/${kind}`, { cooldown: { ...cooldownOf("S-1"), totalSeconds: kind.length, remainingSeconds: kind.length }, [kind]: [] });
+            const s = await h.ship("S-1");
+            expect([(s.cooldown as Json).totalSeconds, (s.cargo as Json).units]).toEqual([kind.length, 10]);
+          }
+          expect(gameRequests()).toBe(before);
+        });
+
+        it("a scan or siphon whose cooldown names another ship writes nothing", async () => {
+          await loaded();
+          await h.apply("POST", "/my/ships/S-1/scan/ships", { cooldown: cooldownOf("S-2"), ships: [] });
+          await h.apply("POST", "/my/ships/S-1/siphon", { cooldown: cooldownOf("S-2"), cargo: cargo(99) });
+          const s = await h.ship("S-1");
+          expect([(s.cooldown as Json).remainingSeconds, (s.cargo as Json).units]).toEqual([0, 10]);
+        });
+
+        it("chart gives the agent the reward and leaves the ship alone", async () => {
+          const before = await loaded();
+          await h.apply("POST", "/my/ships/S-1/chart", { chart: {}, waypoint: {}, transaction: txOf("S-1"), agent: agent("MINE", 1234) });
+          expect(((await h.get("/copy/agent")).body as Json).credits).toBe(1234);
+          expect(((await h.ship("S-1")).cargo as Json).units).toBe(10);
+          await h.apply("POST", "/my/ships/S-1/chart", { transaction: txOf("S-2"), agent: agent("MINE", 5) });
+          expect(((await h.get("/copy/agent")).body as Json).credits).toBe(1234);
+          expect(gameRequests()).toBe(before);
+        });
+
+        it("repair replaces the whole ship and updates the agent", async () => {
+          const before = await loaded();
+          await h.apply("POST", "/my/ships/S-1/repair", { agent: agent("MINE", 800), ship: ship("S-1", { condition: 0.5, units: 3, inventory: [line("IRON", 3)] }), transaction: txOf("S-1") });
+          const s = await h.ship("S-1");
+          expect([(s.frame as Json).condition, (s.cargo as Json).units]).toEqual([0.5, 3]);
+          expect(((await h.get("/copy/agent")).body as Json).credits).toBe(800);
+          expect(gameRequests()).toBe(before);
+        });
+
+        it("repair writes nothing without a transaction, with a mismatching symbol, and for a ship the copy lacks", async () => {
+          await loaded();
+          const whole = ship("S-1", { condition: 0.5 });
+          await h.apply("POST", "/my/ships/S-1/repair", { agent: agent("MINE", 1), ship: whole });
+          await h.apply("POST", "/my/ships/S-1/repair", { agent: agent("MINE", 1), ship: whole, transaction: txOf("S-2") });
+          await h.apply("POST", "/my/ships/S-1/repair", { agent: agent("MINE", 1), ship: ship("S-2"), transaction: txOf("S-1") });
+          expect(((await h.ship("S-1")).frame as Json).condition).toBe(1);
+          expect(((await h.get("/copy/agent")).body as Json).credits).toBe(1000);
+          // the game did charge for a repair of a ship we lack: the agent follows, no ship row appears
+          await h.apply("POST", "/my/ships/GHOST/repair", { agent: agent("MINE", 900), ship: ship("GHOST"), transaction: txOf("GHOST") });
+          expect(((await h.get("/copy/agent")).body as Json).credits).toBe(900);
+          expect(await noShip("GHOST")).toBe(true);
+          expect(((await h.get("/copy/ships")).body as Json[]).map((r) => r.symbol)).toEqual(["S-1", "S-2"]);
+        });
+
+        it("scrap deletes the ship row and updates the agent, with no game read", async () => {
+          const before = await loaded();
+          await h.apply("POST", "/my/ships/S-1/scrap", { agent: agent("MINE", 1500), transaction: { ...txOf("S-1"), type: "SCRAP" } });
+          expect(await noShip("S-1")).toBe(true);
+          expect(((await h.get("/copy/ships")).body as Json[]).map((r) => r.symbol)).toEqual(["S-2"]);
+          expect(((await h.get("/copy/agent")).body as Json).credits).toBe(1500);
+          expect(gameRequests()).toBe(before);
+        });
+
+        it("scrap writes nothing without a transaction or with another ship's, and not over a newer row", async () => {
+          await loaded();
+          await h.apply("POST", "/my/ships/S-1/scrap", { agent: agent("MINE", 1) });
+          await h.apply("POST", "/my/ships/S-1/scrap", { agent: agent("MINE", 1), transaction: txOf("S-2") });
+          await h.apply("POST", "/my/ships/S-1/scrap", { agent: agent("MINE", 1), transaction: txOf("S-1") }, null, iso(T0 + 1));
+          expect(await noShip("S-1")).toBe(false);
+          expect(await noShip("S-2")).toBe(false);
+          expect(((await h.get("/copy/agent")).body as Json).credits).toBe(1000);
+        });
+
+        it("after a scrap a later patch for that ship writes nothing", async () => {
+          await loaded();
+          await h.apply("POST", "/my/ships/S-1/scrap", { agent: agent("MINE", 1500), transaction: txOf("S-1") });
+          await h.apply("POST", "/my/ships/S-1/orbit", { nav: ship("S-1", { status: "IN_ORBIT" }).nav });
+          await h.apply("POST", "/my/ships/S-1/repair", { agent: agent("MINE", 1), ship: ship("S-1"), transaction: txOf("S-1") });
+          expect(await noShip("S-1")).toBe(true);
+        });
+      });
+
       it("trade: a sale and a purchase through our own routes change cargo and agent", async () => {
         const before = await loaded();
         const answer = (units: number, credits: number): string => JSON.stringify({ data: { agent: agent("MINE", credits), cargo: cargo(units, [line("IRON", units)]), transaction: tx } });
@@ -617,8 +714,8 @@ export function copyScenarios(name: string, make: () => Promise<StoreHandle>): v
         const old = iso(T0 + 1);
         expect((await h.apply("POST", "/my/ships/S-1/orbit", { nav: ship("S-1", { status: "IN_ORBIT" }).nav }, null, old)).status).toBe(204);
         expect(((await h.ship("S-1")).nav as Json).status).toBe("DOCKED");
-        expect((await h.apply("POST", "/my/ships/S-1/scan/systems", { cargo: cargo(0) })).status).toBe(204);
-        expect(h.log.some((l) => l.includes("/my/ships/S-1/scan/systems"))).toBe(true);
+        expect((await h.apply("POST", "/my/ships/S-1/frobnicate", { cargo: cargo(0) })).status).toBe(204);
+        expect(h.log.some((l) => l.includes("/my/ships/S-1/frobnicate"))).toBe(true);
         expect(((await h.ship("S-1")).cargo as Json).units).toBe(10);
       });
 

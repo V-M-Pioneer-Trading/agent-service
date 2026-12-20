@@ -12,6 +12,7 @@ import { decode, type Decoded, type Schema } from "../gateway/decode";
 import { stringifyJson } from "../gateway/json";
 import {
   contractPartsSchema,
+  creditPartsSchema,
   deliverPartsSchema,
   deliveryRequestSchema,
   extractionPartsSchema,
@@ -21,6 +22,7 @@ import {
   mountPartsSchema,
   navPartsSchema,
   refuelPartsSchema,
+  repairPartsSchema,
   shipSchema,
   shipyardPartsSchema,
   surveyPartsSchema,
@@ -43,7 +45,9 @@ type ShipPatch = Partial<Pick<Ship, "nav" | "fuel" | "cargo" | "cooldown" | "mou
 export interface Parts {
   agent?: Agent;
   /** `whole` replaces the ship (purchase ship) and may insert it; `patch` changes members of a ship the copy has. */
-  ship?: { symbol: string; patch: ShipPatch; whole?: Ship };
+  ship?: { symbol: string; patch: ShipPatch; whole?: Ship; /** `whole` replaces a row the copy has and never inserts (repair). */ existingOnly?: boolean };
+  /** The ship is gone (scrap): its row is deleted, unless the answer is older than the row. */
+  gone?: string;
   /** A whole contract: accept, fulfil and deliver all answer with it. */
   contract?: Contract;
   /** The contract is new (negotiate): written only when the copy has no row of that id, never over one. */
@@ -148,6 +152,28 @@ export const ACTIONS: readonly Action[] = [
   action("POST", ship("mounts/remove"), mountPartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
   action("POST", ship("modules/install"), modulePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
   action("POST", ship("modules/remove"), modulePartsSchema, (key, d) => shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol)),
+  // siphon and refine: cargo and cooldown; the three scans only the cooldown (what they find goes to navigation-service, not here)
+  action("POST", ship("siphon"), extractionPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
+  action("POST", ship("refine"), extractionPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
+  action("POST", ship("scan/systems"), surveyPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
+  action("POST", ship("scan/waypoints"), surveyPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
+  action("POST", ship("scan/ships"), surveyPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
+  // chart: the credit reward only
+  action("POST", ship("chart"), creditPartsSchema, (key, d) => shipParts(key, {}, d.agent, d.transaction.shipSymbol)),
+  // repair: the whole ship replaces a row the copy has; scrap: the row goes. Both need a transaction that names the path's ship.
+  action("POST", ship("repair"), repairPartsSchema, (key, d) => {
+    if (d.ship.symbol !== key || d.transaction.shipSymbol !== key) return null;
+    const parts: Parts = { ship: { symbol: key, patch: {}, whole: d.ship, existingOnly: true } };
+    if (hasAgent(d.agent)) parts.agent = d.agent;
+    return parts;
+  }),
+  // shortcut: a reconcile that read the ship before the scrap and settles after re-inserts it (reconcile.ts settleList); upgrade when reconcile learns of scrapped ships
+  action("POST", ship("scrap"), creditPartsSchema, (key, d) => {
+    if (key === "" || d.transaction.shipSymbol !== key) return null;
+    const parts: Parts = { gone: key };
+    if (hasAgent(d.agent)) parts.agent = d.agent;
+    return parts;
+  }),
   // jettison: the ship's cargo after; negotiate: a new contract offer, inserted and never written over a row
   action("POST", ship("jettison"), transferPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
   action("POST", ship("negotiate/contract"), contractPartsSchema, (_key, d) => newContractParts(d.contract)),
@@ -278,11 +304,16 @@ async function write(tx: CopyStore, parts: Parts, at: number): Promise<void> {
     const { symbol, patch, whole } = parts.ship;
     const row = await tx.row("ship", symbol);
     if (row === null) {
-      if (whole !== undefined) await tx.put("ship", { key: symbol, position: await nextPosition(tx, "ship"), doc: stringify(whole), answeredAt: at });
+      if (whole !== undefined && parts.ship.existingOnly !== true) await tx.put("ship", { key: symbol, position: await nextPosition(tx, "ship"), doc: stringify(whole), answeredAt: at });
     } else if (row.answeredAt <= at) {
       const next = whole ?? { ...parse(shipSchema, row.doc), ...patch };
       await tx.put("ship", { key: symbol, position: row.position, doc: stringify(next), answeredAt: at });
     }
+  }
+
+  if (parts.gone !== undefined) {
+    const row = await tx.row("ship", parts.gone);
+    if (row !== null && row.answeredAt <= at) await tx.remove("ship", parts.gone);
   }
 
   if (parts.transfer !== undefined) {
