@@ -92,6 +92,7 @@ describe("the pool options", () => {
       maxIdle: 10,
       waitForConnections: true,
       enableKeepAlive: true,
+      allowPublicKeyRetrieval: true,
     });
     expect(MAX_OPEN_CONNS).toBe(10);
     expect(CONN_MAX_LIFETIME_MS).toBe(180_000);

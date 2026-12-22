@@ -66,6 +66,10 @@ export function poolOptions(config: MySqlConfig): mysql.PoolOptions {
     waitForConnections: true,
     queueLimit: 0,
     enableKeepAlive: true,
+    // MySQL 9 logs in with caching_sha2_password. Until the server has the user cached (so after every restart), the driver
+    // needs its RSA public key, which mysql2 no longer fetches over a connection without TLS unless told to. Accepted:
+    // MySQL publishes no port and is reached only over the host's own Docker network.
+    allowPublicKeyRetrieval: true,
   };
 }
 

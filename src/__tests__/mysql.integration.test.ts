@@ -47,6 +47,17 @@ const config = {
     }
   });
 
+  it("logs in to a server that has not cached the user, as after a restart", async () => {
+    // Empties the caching_sha2_password cache, so the next login needs the server's RSA public key.
+    await admin.execute("FLUSH PRIVILEGES");
+    const sql = new MysqlSql(config);
+    try {
+      await expect(sql.ping()).resolves.toBeUndefined();
+    } finally {
+      await sql.close();
+    }
+  });
+
   it("a connection kept for the whole pool is still UTC (the setting is per connection, not per pool)", async () => {
     const sql = new MysqlSql(config);
     try {
