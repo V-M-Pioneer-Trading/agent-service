@@ -108,14 +108,15 @@ describe("scripts/cutover-probe.mjs", () => {
     expect(out).not.toContain("user_VALUE_MUST_NOT_PRINT");
   });
 
-  it("skips, loudly, what it cannot check, and --strict turns that into a failure", async () => {
-    const base = await serve("none");
-    const lax = await probe({ BASE_URL: base, OPERATOR_TOKEN: OPERATOR });
+  it("skips, loudly, what it cannot check", async () => {
+    const lax = await probe({ BASE_URL: await serve("none"), OPERATOR_TOKEN: OPERATOR });
     expect(lax.code).toBe(0);
     expect(lax.out).toMatch(/SKIPPED .*WITHOUT fleet:control.*NO_SCOPE_TOKEN/);
     expect(lax.out).toContain("SKIPPED checks proved nothing");
-    const strict = await probe({ BASE_URL: base, OPERATOR_TOKEN: OPERATOR }, ["--strict"]);
-    expect(strict.code).toBe(1);
+  });
+
+  it("turns what it skipped into a failure under --strict", async () => {
+    expect((await probe({ BASE_URL: await serve("none"), OPERATOR_TOKEN: OPERATOR }, ["--strict"])).code).toBe(1);
   });
 
   it("is green with --strict when every input is given, the Swagger check included", async () => {
@@ -126,13 +127,16 @@ describe("scripts/cutover-probe.mjs", () => {
     expect(out).toContain("spec is Agent Info Service API");
   });
 
-  it("--strict fails without AGENT_DIRECT_URL, so a run against Go cannot pass; --allow-skip names what may stay unset", async () => {
+  // One probe per test: a probe is a Node start plus ~30 requests, and four in one test used up most of its 5 s under load.
+  it.each([
+    ["fails without AGENT_DIRECT_URL, so a run against Go cannot pass", false, ["--strict"], 1],
+    ["passes without AGENT_DIRECT_URL when --allow-skip names it", false, ["--strict", "--allow-skip=AGENT_DIRECT_URL"], 0],
+    ["fails without NO_SCOPE_TOKEN", true, ["--strict"], 1],
+    ["passes without NO_SCOPE_TOKEN when --allow-skip names it", true, ["--strict", "--allow-skip=NO_SCOPE_TOKEN"], 0],
+  ] as const)("--strict %s", async (_title, withDirect, args, expected) => {
     const base = await serve("none");
-    const env = { BASE_URL: base, OPERATOR_TOKEN: OPERATOR, NO_SCOPE_TOKEN: NO_SCOPE };
-    expect((await probe(env, ["--strict"])).code).toBe(1);
-    expect((await probe(env, ["--strict", "--allow-skip=AGENT_DIRECT_URL"])).code).toBe(0);
-    expect((await probe({ BASE_URL: base, AGENT_DIRECT_URL: base, OPERATOR_TOKEN: OPERATOR }, ["--strict"])).code).toBe(1);
-    expect((await probe({ BASE_URL: base, AGENT_DIRECT_URL: base, OPERATOR_TOKEN: OPERATOR }, ["--strict", "--allow-skip=NO_SCOPE_TOKEN"])).code).toBe(0);
+    const env = withDirect ? { BASE_URL: base, AGENT_DIRECT_URL: base, OPERATOR_TOKEN: OPERATOR } : { BASE_URL: base, OPERATOR_TOKEN: OPERATOR, NO_SCOPE_TOKEN: NO_SCOPE };
+    expect((await probe(env, [...args])).code).toBe(expected);
   });
 
   it("fails the identity check on an image that does not serve the TypeScript Swagger page", async () => {
@@ -142,34 +146,27 @@ describe("scripts/cutover-probe.mjs", () => {
     expect(out).toContain("Agent Info Service API");
   });
 
-  it("takes the cycle evidence the reported mode writes: live agent_credits_snapshot or planner_assignment, shadow planner_shadow_assignment", async () => {
-    for (const quirk of ["none", "live-assignment", "shadow"] as const) {
-      const { code, out } = await probe({ BASE_URL: await serve(quirk), OPERATOR_TOKEN: OPERATOR, NO_SCOPE_TOKEN: NO_SCOPE });
-      expect([quirk, out]).toEqual([quirk, expect.stringContaining(`armed (${String(autopilotOf(quirk).mode)}); events since SINCE`)]);
-      expect([quirk, code]).toEqual([quirk, 0]);
-    }
+  it.each(["none", "live-assignment", "shadow"] as const)("takes the cycle evidence the reported mode writes (live agent_credits_snapshot or planner_assignment, shadow planner_shadow_assignment): %s", async (quirk) => {
+    const { code, out } = await probe({ BASE_URL: await serve(quirk), OPERATOR_TOKEN: OPERATOR, NO_SCOPE_TOKEN: NO_SCOPE });
+    expect(out).toContain(`armed (${String(autopilotOf(quirk).mode)}); events since SINCE`);
+    expect(code).toBe(0);
   });
 
-  it("refuses the other mode's evidence, or any other event, as proof of the cycle", async () => {
-    const cases = [
-      ["live-shadow-evidence", "armed (live) but no agent_credits_snapshot or planner_assignment event (the planner_shadow_assignment in the window predate"],
-      ["shadow-live-evidence", "armed (shadow) but no planner_shadow_assignment event (the agent_credits_snapshot in the window predate"],
-      ["shadow-other-event", "armed (shadow) but no planner_shadow_assignment event (the planner_assignment in the window predate"],
-    ] as const;
-    for (const [quirk, why] of cases) {
-      const { code, out } = await probe({ BASE_URL: await serve(quirk), OPERATOR_TOKEN: OPERATOR, NO_SCOPE_TOKEN: NO_SCOPE });
-      expect([quirk, code]).toEqual([quirk, 1]);
-      expect(out).toContain(why);
-    }
+  it.each([
+    ["live-shadow-evidence", "armed (live) but no agent_credits_snapshot or planner_assignment event (the planner_shadow_assignment in the window predate"],
+    ["shadow-live-evidence", "armed (shadow) but no planner_shadow_assignment event (the agent_credits_snapshot in the window predate"],
+    ["shadow-other-event", "armed (shadow) but no planner_shadow_assignment event (the planner_assignment in the window predate"],
+  ] as const)("refuses the other mode's evidence, or any other event, as proof of the cycle: %s", async (quirk, why) => {
+    const { code, out } = await probe({ BASE_URL: await serve(quirk), OPERATOR_TOKEN: OPERATOR, NO_SCOPE_TOKEN: NO_SCOPE });
+    expect(code).toBe(1);
+    expect(out).toContain(why);
   });
 
-  it("fails, with how to arm it, when the autopilot is not armed", async () => {
-    for (const quirk of ["disarmed", "paused"] as const) {
-      const { code, out } = await probe({ BASE_URL: await serve(quirk), OPERATOR_TOKEN: OPERATOR, NO_SCOPE_TOKEN: NO_SCOPE });
-      expect([quirk, code]).toEqual([quirk, 1]);
-      expect(out).toMatch(/FAIL .*autopilot is (disarmed|paused \(shadow\)), not armed/);
-      expect(out).toContain('POST /api/automation/v1/autopilot/arm {"mode":"shadow"}');
-    }
+  it.each(["disarmed", "paused"] as const)("fails, with how to arm it, when the autopilot is not armed: %s", async (quirk) => {
+    const { code, out } = await probe({ BASE_URL: await serve(quirk), OPERATOR_TOKEN: OPERATOR, NO_SCOPE_TOKEN: NO_SCOPE });
+    expect(code).toBe(1);
+    expect(out).toMatch(/FAIL .*autopilot is (disarmed|paused \(shadow\)), not armed/);
+    expect(out).toContain('POST /api/automation/v1/autopilot/arm {"mode":"shadow"}');
   });
 
   it("fails when a write with an empty body is accepted, and says so without printing the token", async () => {
@@ -200,6 +197,9 @@ describe("scripts/cutover-probe.mjs", () => {
     expect(out).toContain("--dry-run: nothing is called");
     expect(out).toContain("POST /api/agent/v1/ships/purchase");
     expect(out).not.toContain(OPERATOR);
+  });
+
+  it("--dry-run needs no token", async () => {
     expect((await probe({ BASE_URL: "http://127.0.0.1:9" }, ["--dry-run"])).code).toBe(0);
   });
 

@@ -154,33 +154,34 @@ describe("sendJson writes in pieces", () => {
     };
     return { res, writes, count };
   }
-  const big = (n: number) => Array.from({ length: n }, (_, k) => ({ n: BigInt(k), s: "x".repeat(40) }));
+  // A row is about 1 KiB, so a megabyte of answer is about 1000 rows: the size is what the tests need, and rows cost more than bytes.
+  const ROW = "x".repeat(1000);
+  const big = (n: number) => Array.from({ length: n }, (_, k) => ({ n: BigInt(k), s: ROW }));
 
   it("a 3 MB answer goes out in several writes, waits for drain, and ends with a newline", async () => {
     const { res, writes } = fakeResponse();
     const { sendJson } = await import("../http/json");
-    await sendJson(res as never, big(60000));
+    await sendJson(res as never, big(3200));
     expect(writes.length).toBeGreaterThan(2);
     const text = writes.join("");
     expect(text.endsWith("]\n")).toBe(true);
     expect(text.length).toBeGreaterThan(3 << 20);
-    expect(JSON.parse(text)).toHaveLength(60000);
+    expect(JSON.parse(text)).toHaveLength(3200);
     expect([res.statusCode, res.headers["Content-Type"]]).toEqual([200, "application/json"]);
   });
 
-  // 200000 rows take 1 to 2.5 s depending on the machine; the default 5 s is too close under load, hence 30 s.
   it("leaves no drain or close listener behind, however often it waits", async () => {
     const { res, writes, count } = fakeResponse();
     const { sendJson } = await import("../http/json");
-    await sendJson(res as never, big(200000));
+    await sendJson(res as never, big(9500));
     expect(writes.length).toBeGreaterThan(8);
     expect(count()).toBe(0);
     expect(res.maxListeners).toBeLessThanOrEqual(2);
-  }, 30_000);
+  });
 
   it("does not serialise the rest for a caller who is gone", async () => {
     let reads = 0;
-    const rows = big(60000);
+    const rows = big(3200);
     const watched = new Proxy(rows, {
       get(target, prop, receiver) {
         if (typeof prop === "string" && /^\d+$/.test(prop)) reads += 1;
@@ -191,8 +192,8 @@ describe("sendJson writes in pieces", () => {
     const { sendJson } = await import("../http/json");
     await sendJson(res as never, watched);
     expect(writes).toHaveLength(1);
-    // One pass for the check that Go could encode it (60000 reads), then only as many as were written.
-    expect(reads).toBeLessThan(100000);
+    // One pass for the check that Go could encode it (3200 reads), then only the rows of the first megabyte (about 1050); serialising it all would be 6400.
+    expect(reads).toBeLessThan(5500);
   });
 });
 
