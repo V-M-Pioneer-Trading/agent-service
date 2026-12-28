@@ -47,6 +47,24 @@ const config = {
     }
   });
 
+  // A user that has never signed in is not in the server's caching_sha2_password cache, like every user after a MySQL
+  // restart. `root` is: the CI health check signs it in, which is how production went down with green tests (meta#451).
+  it("signs in as a user the server has not cached, as after a MySQL restart", async () => {
+    const user = `fresh_${String(Date.now())}`;
+    await admin.execute(`CREATE USER '${user}'@'%' IDENTIFIED BY 'fresh-password'`);
+    try {
+      await admin.execute(`GRANT SELECT ON \`${config.database}\`.* TO '${user}'@'%'`);
+      const sql = new MysqlSql({ ...config, user, password: "fresh-password" });
+      try {
+        expect((await sql.execute("SELECT CURRENT_USER()"))[0]?.[0]).toBe(`${user}@%`);
+      } finally {
+        await sql.close();
+      }
+    } finally {
+      await admin.execute(`DROP USER '${user}'@'%'`);
+    }
+  });
+
   it("a connection kept for the whole pool is still UTC (the setting is per connection, not per pool)", async () => {
     const sql = new MysqlSql(config);
     try {

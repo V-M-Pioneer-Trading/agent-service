@@ -66,6 +66,11 @@ export function poolOptions(config: MySqlConfig): mysql.PoolOptions {
     waitForConnections: true,
     queueLimit: 0,
     enableKeepAlive: true,
+    // MySQL 9 signs in a user it has not cached (every user, after a MySQL restart) only over TLS or with its RSA key,
+    // and mysql2 refuses to fetch that key unless told to (meta#451). The key is not verified, so whoever can intercept
+    // this connection could learn the password: accepted while MySQL shares a private Docker network with us and
+    // publishes no port. If it ever leaves that host, use `ssl` or a pinned `serverPublicKey` instead.
+    allowPublicKeyRetrieval: true,
   };
 }
 
