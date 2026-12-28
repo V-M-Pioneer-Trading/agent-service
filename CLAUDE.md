@@ -244,7 +244,9 @@ Changing any of these breaks a known consumer.
 * **MySQL is `mysql:9`, in compose and in production alike** (`infrastructure/agent-service/main.tf`). Both track
   the latest 9.x on purpose. Do not pin one side to a different major: MySQL refuses to start against a data
   directory written by a newer server. `mysql_native_password` was removed in 9, so neither side sets
-  `MYSQL_NATIVE_PASSWORD`; mysql2 authenticates with `caching_sha2_password`.
+  `MYSQL_NATIVE_PASSWORD`; mysql2 authenticates with `caching_sha2_password`. The first sign-in after a MySQL restart
+  needs the server's RSA key, so the pool sets `allowPublicKeyRetrieval` (meta#451: without it the service is down after
+  every MySQL restart, and every deploy restarts MySQL).
 
 ## Testing
 
