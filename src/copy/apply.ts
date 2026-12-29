@@ -11,6 +11,7 @@
 import { decode, type Decoded, type Schema } from "../gateway/decode";
 import { stringifyJson } from "../gateway/json";
 import {
+  agentSchema,
   contractPartsSchema,
   creditPartsSchema,
   deliverPartsSchema,
@@ -315,9 +316,10 @@ export class Applier {
       await this.mutex.run(async () => {
         // Its own transaction, before the copy's: written also when the copy is not loaded or drops the answer as old, and
         // neither write can cost the other.
+        let credits: bigint | null = null;
         if (parts.movement === null) this.log(`copy: no ledger entry for ${input.method} ${input.path}: its transaction cannot be read`);
-        else if (parts.movement !== undefined) await this.ledger.record({ ...parts.movement, receivedAt: at, answerStamp: input.receivedAt.getTime(), label: input.label ?? null });
-        await this.store.transaction((tx) => write(tx, parts, at));
+        else if (parts.movement !== undefined) credits = await this.ledger.record({ ...parts.movement, receivedAt: at, recordedAt: this.clock(), answerStamp: input.receivedAt.getTime(), label: input.label ?? null });
+        await this.store.transaction((tx) => write(tx, parts, at, credits));
       });
     } catch (err) {
       this.log(`copy: failed to apply ${input.method} ${input.path}: ${err instanceof Error ? err.message : String(err)}`);
@@ -331,13 +333,19 @@ async function nextPosition(tx: CopyStore, kind: Kind): Promise<number> {
   return rows.reduce((max, r) => Math.max(max, r.position), -1) + 1;
 }
 
-async function write(tx: CopyStore, parts: Parts, at: number): Promise<void> {
+/** `vouched`: the credits the ledger says are the latest, or null. */
+async function write(tx: CopyStore, parts: Parts, at: number, vouched: bigint | null): Promise<void> {
   // Nothing is applied to a copy that is not loaded: the first reconcile is the first load.
   const agent = await tx.agent();
   if (agent === null) return;
 
-  if (parts.agent?.symbol === agent.symbol && agent.answeredAt <= at) {
-    await tx.putAgent({ symbol: agent.symbol, doc: stringify(parts.agent), answeredAt: at });
+  // An answer older than the row changes nothing but the balance the ledger vouches for: it arrived late, the money did not.
+  if (parts.agent?.symbol === agent.symbol) {
+    const newer = agent.answeredAt <= at;
+    if (newer || vouched !== null) {
+      const next = newer ? parts.agent : parse(agentSchema, agent.doc);
+      await tx.putAgent({ symbol: agent.symbol, doc: stringify(vouched === null ? next : { ...next, credits: vouched }), answeredAt: newer ? at : agent.answeredAt });
+    }
   }
 
   // The sender's cargo as it was, for the name and description of a line the receiver does not have yet.

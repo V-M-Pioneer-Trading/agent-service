@@ -94,9 +94,22 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   being the opener's; where one is missing, by `counts_since` and, within `ANSWER_WINDOW_MS` of it, the balances. Each drop is
   logged. The members only the ledger reads are decoded apart (`Action.money`): one that cannot be read leaves no entry, and
   the copy is updated all the same.
-  `accounted_credits` is opening plus the sum of the entries, set in the entry's transaction. The `checked_*`, `reset_date` and
-  `ended_at` columns are not written yet. The work label (`http/label.ts`, headers `X-Work-Kind`, `X-Work-Cycle`,
+  `accounted_credits` is opening plus the sum of the entries, set in the entry's transaction. The work label (`http/label.ts`, headers `X-Work-Kind`, `X-Work-Cycle`,
   `X-Work-Contract`) is read by the handlers before the hand-control gate and the game call, and never goes to st-gateway.
+* **The ledger against the game** (meta#474). A reconcile asks `authStatus.ts` for the universe's reset date after its walk and
+  before the mutex, then, after `settle` and under the same mutex hold, calls `Ledger.compare` with the agent it read. It works
+  on the ledger of the read's agent symbol and headquarters that has not ended, never on the newest one. A date later than a
+  ledger's sets its `ended_at`, whoever's it is (an undated one is left alone); the next answer opens a new ledger, and an
+  answer received before `ended_at` still goes to the old one. The read is stored (`checked_*`) and placed in the game's chain of
+  balances (`ledger/settle.ts`, which says the rules); a gap is one `difference` entry. A movement received up to 30 s after the
+  read holds the ledger against it again, so an answer the read had counted gets an opposite `difference`: readers **sum**
+  differences, never count them. `Ledger.record` returns the balance the ledger vouches for and `apply` writes that into the
+  stored agent, so a delayed answer does not put an old balance back. The last read vouches only for an answer received within
+  30 s of it whose settlement placed every movement.
+* **Known limits of the ledger.** An answer lost and another one late over the same read cannot be placed: the ledger stays
+  uneven until the next reconcile. A new universe with the same agent symbol and headquarters is noticed only at the next
+  reconcile, and not at all without a readable reset date (the jump is then one `difference`). Whatever calls the game past our
+  services (spacetraders-mcp-server) appears only as a difference.
 * **Controllers** write their answers themselves (`controllers/support.ts`): tsoa would 204 a null list and
   cannot print a bigint. `controllers/models.ts` is the spec's view of the same shapes, and a type
   assertion there fails the build if it drifts from the decoder. Path symbols are read from
@@ -154,7 +167,8 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/controllers/support.ts`, `models.ts` | Answer writers, path-symbol helpers; the spec's view of the shapes | `http`, `gateway` |
 | `src/handControl.ts` | The autopilot gate: `requireHandControl(req, ship)`, `createFetchVerdict`, the 409/503 refusal (answered as JSON by the app error handler). Called by every route that acts on one ship, after body validation and before the gateway | `clerk-client` (`kindOf`), `http/muxCompat` |
 | `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the five `copy_*` tables), `mutex.ts` | `gateway`, `db`, `ledger` |
-| `src/ledger/` | The money ledger (meta#474): `index.ts` (`Ledger`), `store.ts` (the `ledger` and `ledger_entry` tables) | `db` |
+| `src/ledger/` | The money ledger (meta#474): `index.ts` (`Ledger`), `settle.ts` (a read of the game against the movements), `store.ts` (the `ledger` and `ledger_entry` tables) | `db` |
+| `src/authStatus.ts` | The universe's reset date from auth-service's public status (2 s, no retry, unknown on any failure); the URL is `AUTH_INTROSPECTION_URL` with `/status` for `/introspect` | stdlib |
 | `src/gateway/` | The only outbound HTTP to st-gateway: `client.ts`, `decode.ts`, `schema.ts`, `json.ts`, `location.ts`, `errors.ts` | stdlib |
 | `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `history.ts` (rows), `time.ts` | `mysql2` |
 | `src/persistence.ts` | Best-effort history writes after the game confirms | `db` |
@@ -168,7 +182,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 
 * `db`, `gateway` and `http` never import `controllers`. `db` and `gateway` never import each other; they are
   joined only in controllers, `persistence.ts` and `copy/`.
-* Only `gateway/client.ts`, `handControl.ts` and clerk-client make outbound HTTP calls. `handControl.ts` is the autopilot gate (meta#191): one loopback GET to automation-service per operator hand trade, never carrying the caller's Authorization; it is the single exception, so do not copy it. A new upstream call to st-gateway is a method on
+* Only `gateway/client.ts`, `handControl.ts`, `authStatus.ts` and clerk-client make outbound HTTP calls. `authStatus.ts` is one public read per reconcile, carrying no credential, reached from `POST /copy/reconcile` only (the contract suite fails on any other call to auth-service at start or on a timer). `handControl.ts` is the autopilot gate (meta#191): one loopback GET to automation-service per operator hand trade, never carrying the caller's Authorization; it is the one read about a caller's action, so do not copy it. A new upstream call to st-gateway is a method on
   `GatewayClient`, not a `fetch` in a handler.
 * Only `db` writes SQL. Handlers call named functions, never build queries.
 * Nothing in this module parses, decodes or logs a token, or logs the introspection secret. No JWT library is

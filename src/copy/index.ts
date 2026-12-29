@@ -11,6 +11,7 @@
 
 import type { Caller, GatewayClient } from "../gateway/client";
 import { instantOfDate, toRfc3339 } from "../db/time";
+import type { UniverseSource } from "../authStatus";
 import type { Ledger } from "../ledger";
 import { Applier, type ApplyInput } from "./apply";
 import { Mutex } from "./mutex";
@@ -26,6 +27,8 @@ export interface CopyDeps {
   /** Where the credits an applied action moved are recorded. */
   readonly ledger: Ledger;
   readonly gateway: GatewayClient;
+  /** The universe's reset date, asked once by each reconcile; unknown if not given. */
+  readonly universe?: UniverseSource;
   readonly clock?: () => number;
   readonly log?: (line: string) => void;
 }
@@ -46,6 +49,8 @@ export class Copy {
   private readonly gateway: GatewayClient;
   private readonly clock: () => number;
   private readonly applier: Applier;
+  private readonly ledger: Ledger;
+  private readonly universe: UniverseSource;
   private readonly mutex = new Mutex();
   private readonly startedAt: number;
   private running: Promise<{ lastReconciledAt: string }> | null = null;
@@ -55,6 +60,8 @@ export class Copy {
     this.gateway = deps.gateway;
     this.clock = deps.clock ?? Date.now;
     this.startedAt = this.clock();
+    this.ledger = deps.ledger;
+    this.universe = deps.universe ?? (() => Promise.resolve(null));
     this.read = new CopyReader(deps.store);
     this.applier = new Applier(deps.store, deps.ledger, this.mutex, this.clock, deps.log ?? ((line) => { console.error(line); }));
   }
@@ -66,7 +73,7 @@ export class Copy {
 
   /** Runs one reconcile, or joins the one that runs and gets its result. The caller's hanging up does not stop it: others may have joined. */
   reconcile(caller: Caller): Promise<{ lastReconciledAt: string }> {
-    this.running ??= reconcile({ store: this.store, gateway: this.gateway, mutex: this.mutex, clock: this.clock }, { authorization: caller.authorization }).finally(() => {
+    this.running ??= reconcile({ store: this.store, ledger: this.ledger, universe: this.universe, gateway: this.gateway, mutex: this.mutex, clock: this.clock }, { authorization: caller.authorization }).finally(() => {
       this.running = null;
     });
     return this.running;

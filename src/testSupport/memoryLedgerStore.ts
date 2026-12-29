@@ -3,7 +3,7 @@
  * both. A transaction works on a copy of the state and replaces the state when it resolves.
  */
 
-import type { EntryRow, LedgerRow, LedgerStore, NewLedger } from "../ledger/store";
+import type { CheckedRead, EntryRow, LedgerRow, LedgerStore, NewLedger } from "../ledger/store";
 
 interface State {
   ledgers: LedgerRow[];
@@ -21,8 +21,8 @@ export class MemoryLedgerStore implements LedgerStore {
   async ledgers(): Promise<LedgerRow[]> {
     return [...this.state.ledgers];
   }
-  async newest(agentSymbol: string, headquarters: string): Promise<LedgerRow | null> {
-    return this.state.ledgers.findLast((l) => l.agentSymbol === agentSymbol && l.headquarters === headquarters) ?? null;
+  async ledgersOf(agentSymbol: string, headquarters: string): Promise<LedgerRow[]> {
+    return this.state.ledgers.filter((l) => l.agentSymbol === agentSymbol && l.headquarters === headquarters);
   }
   async open(ledger: NewLedger): Promise<LedgerRow> {
     const row: LedgerRow = {
@@ -41,13 +41,28 @@ export class MemoryLedgerStore implements LedgerStore {
   async entries(ledgerId: bigint): Promise<EntryRow[]> {
     return this.state.entries.filter((e) => e.ledgerId === ledgerId);
   }
+  async entriesFrom(ledgerId: bigint, from: number): Promise<EntryRow[]> {
+    return this.state.entries.filter((e) => e.ledgerId === ledgerId && e.receivedAt >= from);
+  }
   async has(ledgerId: bigint, movementKey: string): Promise<boolean> {
     return this.state.entries.some((e) => e.ledgerId === ledgerId && e.movementKey === movementKey);
   }
   async add(entry: EntryRow, accountedCredits: bigint): Promise<void> {
     if (await this.has(entry.ledgerId, entry.movementKey)) throw new Error("duplicate movement key");
     this.state.entries.push(entry);
-    this.state.ledgers = this.state.ledgers.map((l) => (l.id === entry.ledgerId ? { ...l, accountedCredits } : l));
+    this.change(entry.ledgerId, { accountedCredits });
+  }
+  private change(ledgerId: bigint, to: Partial<LedgerRow>): void {
+    this.state.ledgers = this.state.ledgers.map((l) => (l.id === ledgerId ? { ...l, ...to } : l));
+  }
+  async setChecked(ledgerId: bigint, read: CheckedRead): Promise<void> {
+    this.change(ledgerId, { checkedSentAt: read.sentAt, checkedReceivedAt: read.receivedAt, checkedCredits: read.credits });
+  }
+  async setResetDate(ledgerId: bigint, resetDate: string): Promise<void> {
+    this.change(ledgerId, { resetDate });
+  }
+  async setEndedAt(ledgerId: bigint, at: number): Promise<void> {
+    this.change(ledgerId, { endedAt: at });
   }
   async transaction<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> {
     const work = new MemoryLedgerStore({ ledgers: [...this.state.ledgers], entries: [...this.state.entries] });
