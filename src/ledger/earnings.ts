@@ -9,14 +9,22 @@
  * `unexplained`. A work entry is by its label, else `byHand` from the first labelled entry on, else `unattributed`.
  *
  * The reads are public, so one runs at a time: a queue of visitors holds one pool connection, never all of them, and the trades
- * get theirs. A read takes a single connection: inside its transaction only `tx` is used.
+ * get theirs. Only `MAX_WAITING_READS` wait behind it, so a flood cannot grow the queue until the process is out of memory. A
+ * read takes a single connection: inside its transaction only `tx` is used.
  */
 
 import { Mutex } from "../copy/mutex";
-import { instantOfDate, toRfc3339 } from "../db/time";
+import { rfc3339OfMillis as rfc3339 } from "../db/time";
+import { CallerGone } from "../gateway/client";
+import { TextAnswer } from "../http/json";
 import type { LedgerRow, LedgerStore, SumKey, SumRow, TimeRange } from "./store";
 
+/** The longest window a read takes: one universe, a week. */
 export const MAX_HOURS = 168;
+/** The most reads that wait behind the one under way; one more is a 503 at once. Bounds the memory and the wait of the queue. */
+export const MAX_WAITING_READS = 20;
+/** `Retry-After` of that 503: the queue holds little more than a second of the longest reads. */
+const BUSY_RETRY_AFTER_SECONDS = 1;
 /** How many hour windows one statement of the fleet read holds: always this many, so there is one statement text. */
 export const HOURS_PER_STATEMENT = 24;
 const HOUR_MS = 3600 * 1000;
@@ -103,6 +111,10 @@ export interface EarningsDeps {
   readonly clock?: () => number;
 }
 
+/** Whether the caller of a read has left. */
+type Gone = () => boolean;
+const STAYS: Gone = () => false;
+
 /** What one read sees: the current ledger, and since when labels are in use. */
 interface View {
   readonly ledger: LedgerRow | null;
@@ -111,7 +123,6 @@ interface View {
   sums(by: SumKey, windows: readonly (TimeRange | null)[], cycle?: string): Promise<SumRow[]>;
 }
 
-const rfc3339 = (ms: number): string => toRfc3339(instantOfDate(new Date(ms)));
 const orNull = (ms: number | null | undefined): string | null => (ms === null || ms === undefined ? null : rfc3339(ms));
 const total = (rows: readonly SumRow[]): bigint => rows.reduce((sum, r) => sum + r.amount, 0n);
 /** Every row but the differences: those are no ship's, kind's, contract's or cycle's. */
@@ -164,13 +175,13 @@ function spendingKnown(accept: readonly SumRow[], fulfil: readonly SumRow[]): bo
 }
 
 function contractOf(contractId: string, rows: readonly SumRow[]): ContractEarnings {
-  const of = (...types: SumRow["type"][]): SumRow[] => rows.filter((r) => r.class === "work" && types.includes(r.type));
-  const accept = of("contract_accept");
-  const fulfil = of("contract_fulfil");
+  const ofTypes = (...types: SumRow["type"][]): SumRow[] => rows.filter((r) => r.class === "work" && types.includes(r.type));
+  const accept = ofTypes("contract_accept");
+  const fulfil = ofTypes("contract_fulfil");
   const accepted = accept.length === 0 ? null : total(accept);
   const fulfilled = fulfil.length === 0 ? null : total(fulfil);
-  const sales = total(of("sale"));
-  const spent = spendingKnown(accept, fulfil) ? total(of("cargo_purchase", "fuel")) : null;
+  const sales = total(ofTypes("sale"));
+  const spent = spendingKnown(accept, fulfil) ? total(ofTypes("cargo_purchase", "fuel")) : null;
   // A running contract or a lost answer is no loss: without all three there is no difference to show.
   const net = accepted === null || fulfilled === null || spent === null ? null : accepted + fulfilled + sales + spent;
   return { contractId, accepted, fulfilled, sales, spent, net };
@@ -181,6 +192,8 @@ export class Earnings {
   private readonly agent: OwnerSource;
   private readonly clock: () => number;
   private readonly queue = new Mutex();
+  /** Reads under way and waiting. */
+  private reads = 0;
   /** Entries never change, so the first labelled one is asked for only until there is one. */
   private labelledSince: number | null = null;
 
@@ -190,23 +203,31 @@ export class Earnings {
     this.clock = deps.clock ?? Date.now;
   }
 
-  private read<T>(fn: (view: View) => Promise<T>): Promise<T> {
-    return this.queue.run(async () => {
-      // Before the transaction: a second connection taken inside one can lock the whole pool for good.
-      const owner = await this.agent();
-      return await this.store.transaction(async (tx) => {
-        const own = owner === null ? [] : await tx.ledgersOf(owner.symbol, owner.headquarters);
-        const ledger = own.find((l) => l.endedAt === null) ?? null;
-        this.labelledSince ??= await tx.firstLabelledAt();
-        const { labelledSince } = this;
-        const sums: View["sums"] = async (by, windows, cycle) => (ledger === null ? [] : await tx.sums({ ledgerId: ledger.id, by, windows, labelledSince, cycle }));
-        return await fn({ ledger, labelledSince, now: this.clock(), sums });
+  /** `gone` says whether the caller has left: such a read is dropped when its turn comes, before it asks MySQL anything. */
+  private async read<T>(gone: Gone, fn: (view: View) => Promise<T>): Promise<T> {
+    if (this.reads > MAX_WAITING_READS) throw new TextAnswer(503, "too many earnings reads are waiting: try again", { "Retry-After": String(BUSY_RETRY_AFTER_SECONDS) });
+    this.reads++;
+    try {
+      return await this.queue.run(async () => {
+        if (gone()) throw new CallerGone();
+        // Before the transaction: a second connection taken inside one can lock the whole pool for good.
+        const owner = await this.agent();
+        return await this.store.transaction(async (tx) => {
+          const own = owner === null ? [] : await tx.ledgersOf(owner.symbol, owner.headquarters);
+          const ledger = own.find((l) => l.endedAt === null) ?? null;
+          this.labelledSince ??= await tx.firstLabelledAt();
+          const { labelledSince } = this;
+          const sums: View["sums"] = async (by, windows, cycle) => (ledger === null ? [] : await tx.sums({ ledgerId: ledger.id, by, windows, labelledSince, cycle }));
+          return await fn({ ledger, labelledSince, now: this.clock(), sums });
+        });
       });
-    });
+    } finally {
+      this.reads--;
+    }
   }
 
-  fleet(hours: number): Promise<FleetEarnings> {
-    return this.read(async (view) => {
+  fleet(hours: number, gone: Gone = STAYS): Promise<FleetEarnings> {
+    return this.read(gone, async (view) => {
       const ranges = Array.from({ length: hours }, (_, i) => ({ from: view.now - (i + 1) * HOUR_MS, to: view.now - i * HOUR_MS }));
       const rows: SumRow[] = [];
       for (let first = 0; first < hours; first += HOURS_PER_STATEMENT) {
@@ -230,8 +251,8 @@ export class Earnings {
     });
   }
 
-  ships(hours: number): Promise<ShipsEarnings> {
-    return this.read(async (view) => {
+  ships(hours: number, gone: Gone = STAYS): Promise<ShipsEarnings> {
+    return this.read(gone, async (view) => {
       const { range, ...window } = windowOf(view, hours);
       const rows = entries(await view.sums("ship", [range]));
       return {
@@ -242,8 +263,8 @@ export class Earnings {
     });
   }
 
-  kinds(hours: number): Promise<KindsEarnings> {
-    return this.read(async (view) => {
+  kinds(hours: number, gone: Gone = STAYS): Promise<KindsEarnings> {
+    return this.read(gone, async (view) => {
       const { range, ...window } = windowOf(view, hours);
       const rows = entries(await view.sums("kind", [range]));
       return {
@@ -255,15 +276,15 @@ export class Earnings {
     });
   }
 
-  contracts(): Promise<ContractsEarnings> {
-    return this.read(async (view) => {
+  contracts(gone: Gone = STAYS): Promise<ContractsEarnings> {
+    return this.read(gone, async (view) => {
       const rows = entries(await view.sums("contract", [null]));
       return { ...since(view), contracts: byKey(rows).map(([id, of]) => contractOf(id, of)) };
     });
   }
 
-  cycle(cycle: string): Promise<CycleEarnings> {
-    return this.read(async (view) => {
+  cycle(cycle: string, gone: Gone = STAYS): Promise<CycleEarnings> {
+    return this.read(gone, async (view) => {
       // No stored label starts or ends with a space, and MySQL's comparison would ignore a trailing one.
       const rows = cycle !== cycle.trim() ? [] : entries(await view.sums("none", [null], cycle));
       return {

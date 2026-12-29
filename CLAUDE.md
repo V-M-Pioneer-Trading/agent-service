@@ -116,7 +116,8 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   is in the ledger and labelled and its fulfil, if any, is labelled too (`spendingKnown`, the one place); hand purchases inside a
   contract the autopilot accepted and fulfilled are not seen. Sums are made in SQL (`LedgerStore.sums`): the fleet read always sends
   the same statement of 24 hour windows, so there is one text to prepare. One earnings read runs at a time (its own `Mutex`), so
-  visitors cannot take the pool from the trades, and inside its transaction only `tx` is used (a second connection there can lock
+  visitors cannot take the pool from the trades; `MAX_WAITING_READS` wait and one more is a 503, and a waiting read whose caller
+  left is dropped. Inside its transaction only `tx` is used (a second connection there can lock
   the pool for good). No new index: the cycle and contract reads read one ledger; the first caller that polls the cycle read adds
   `(ledger_id, label_cycle)`.
 * **Known limits of the ledger.** All but the reset ones are repaired by the next reconcile that starts after the answers are in.
@@ -188,7 +189,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/server.ts` | Process lifecycle: config read, dependency construction, HTTP server, error handler, Swagger mount | everything below |
 | `src/config.ts` | Environment variables and their validation; `AUTH_INTROSPECTION_*` | stdlib |
 | `src/auth.ts` | `routePolicy` (the authorization table), `declaring()`, `secured()`, `fleet:control` | clerk-client |
-| `src/controllers/*.controller.ts` | The routes, tsoa-annotated; they shape requests and responses | `gateway`, `db`, `persistence` |
+| `src/controllers/*.controller.ts` | The routes, tsoa-annotated; they shape requests and responses | `gateway`, `db`, `persistence`, `copy`, `ledger` |
 | `src/controllers/support.ts`, `models.ts` | Answer writers, path-symbol helpers; the spec's view of the shapes | `http`, `gateway` |
 | `src/handControl.ts` | The autopilot gate: `requireHandControl(req, ship)`, `createFetchVerdict`, the 409/503 refusal (answered as JSON by the app error handler). Called by every route that acts on one ship, after body validation and before the gateway | `clerk-client` (`kindOf`), `http/muxCompat` |
 | `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the five `copy_*` tables), `mutex.ts` | `gateway`, `db`, `ledger`, `authStatus` |
@@ -313,7 +314,7 @@ Changing any of these breaks a known consumer.
 | Config, DB, persistence | `config.test.ts`, `db.test.ts`, `sql.test.ts`, `persistence.test.ts` | `FakeSql` |
 | Connections | `connections.test.ts` | real sockets |
 | Real MySQL | `mysql.integration.test.ts`, `copy.integration.test.ts` | run when `TEST_MYSQL_HOST` is set (`TEST_MYSQL_PORT` too) |
-| The money ledger | `ledger.test.ts` (memory store), `ledger.integration.test.ts` (MySQL, database `<TEST_MYSQL_DATABASE>-ledger`): the same scenarios, `testSupport/ledgerScenarios.ts` | supertest, `fakeGame.ts`, entries read through the ledger store |
+| The money ledger | `ledger.test.ts` (memory store), `earnings.test.ts` (the fleet read's statement text, the earnings routes in the spec), `ledger.integration.test.ts` (MySQL, database `<TEST_MYSQL_DATABASE>-ledger`): the same scenarios, `testSupport/ledgerScenarios.ts` | supertest, `fakeGame.ts`, entries read through the ledger store |
 | The stored copy | `copy.test.ts` (memory store), `copy.integration.test.ts` (MySQL): the same scenarios, `testSupport/copyScenarios.ts` | supertest, `testSupport/fakeGame.ts` (a counting fake st-gateway), a fake clock |
 | Tooling | `dependencies.test.ts`, `runContract.test.ts` | the dependency checker and the contract judge, pure |
 | Black box | `contract/`, via `scripts/run-contract.cjs` | the built image or process, MySQL, stubs it plays itself |

@@ -21,6 +21,13 @@ import type {
   PurchaseShipResult as DecodedPurchaseShipResult,
   Ship as DecodedShip,
 } from "../gateway/schema";
+import type {
+  ContractsEarnings as ReadContractsEarnings,
+  CycleEarnings as ReadCycleEarnings,
+  FleetEarnings as ReadFleetEarnings,
+  KindsEarnings as ReadKindsEarnings,
+  ShipsEarnings as ReadShipsEarnings,
+} from "../ledger/earnings";
 
 /** The agent's profile. */
 export interface Agent {
@@ -406,7 +413,7 @@ export interface CopyApplyRequest {
 
 // --- the models and the decoder describe the same thing -----------------------
 
-type Wire<T> = T extends bigint ? number : T extends (infer E)[] ? Wire<E>[] : T extends object ? { [K in keyof T]: Wire<T[K]> } : T;
+type Wire<T> = T extends bigint ? number : T extends (infer E)[] ? Wire<E>[] : T extends object ? { -readonly [K in keyof T]: Wire<T[K]> } : T;
 // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- the standard type-equality check: each T has to be a distinct generic for the two function types to be compared
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 type Assert<T extends true> = T;
@@ -421,6 +428,11 @@ export type ModelsMatchTheDecoder = [
   Assert<Same<Wire<StoredDelivery>, Wire<Delivery>>>,
   Assert<Same<Wire<StoredTransaction>, Wire<Transaction>>>,
   Assert<Same<StoredTransactionType, TransactionType>>,
+  Assert<Same<Wire<ReadFleetEarnings>, Wire<FleetEarnings>>>,
+  Assert<Same<Wire<ReadShipsEarnings>, Wire<ShipsEarnings>>>,
+  Assert<Same<Wire<ReadKindsEarnings>, Wire<KindsEarnings>>>,
+  Assert<Same<Wire<ReadContractsEarnings>, Wire<ContractsEarnings>>>,
+  Assert<Same<Wire<ReadCycleEarnings>, Wire<CycleEarnings>>>,
 ];
 
 /** Earnings from the money ledger (meta#475). */

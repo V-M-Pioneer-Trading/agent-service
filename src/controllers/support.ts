@@ -25,6 +25,9 @@ export const copyOf = (req: Request): Copy => req.app.locals[COPY_LOCAL] as Copy
 /** The reads of the money ledger (the app was built with them). */
 export const earningsOf = (req: Request): Earnings => req.app.locals[EARNINGS_LOCAL] as Earnings;
 
+/** Whether the caller has hung up. */
+export const goneOf = (req: Request) => (): boolean => req.socket.destroyed;
+
 /** The history tables (the app was built with them). */
 export const historyOf = (req: Request): HistoryStore => req.app.locals[HISTORY_LOCAL] as HistoryStore;
 

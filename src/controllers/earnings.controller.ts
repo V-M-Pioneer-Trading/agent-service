@@ -5,7 +5,7 @@ import { isLabelValue } from "../http/label";
 import { atoi, Query as GoQuery, rawQueryOf } from "../http/query";
 import { MAX_HOURS } from "../ledger/earnings";
 import type { ContractsEarnings, CycleEarnings, FleetEarnings, KindsEarnings, ShipsEarnings } from "./models";
-import { answer, earningsOf } from "./support";
+import { answer, earningsOf, goneOf } from "./support";
 
 /** `hours` of the query: missing or empty is `fallback`. */
 function hoursOf(req: ExpressRequest, fallback: number): number {
@@ -30,7 +30,7 @@ function hoursOf(req: ExpressRequest, fallback: number): number {
  */
 @Route("api/agent/v1")
 @Response<string>(401, "no verified session")
-@Response<string>(503, "auth-service could not be asked")
+@Response<string>(503, "auth-service could not be asked, or too many earnings reads are waiting: then Retry-After says when to ask again")
 export class EarningsController extends Controller {
   /**
    * The fleet over time: `hours` one-hour buckets, newest first, the newest ending now, and their total.
@@ -41,7 +41,7 @@ export class EarningsController extends Controller {
   @Response<string>(400, "hours is not a whole number from 1 to 168")
   @Get("earnings")
   public async getEarnings(@Request() req: ExpressRequest, @Query("hours") _hours?: number): Promise<FleetEarnings> {
-    return await answer<FleetEarnings>(req, await earningsOf(req).fleet(hoursOf(req, 24)));
+    return await answer<FleetEarnings>(req, await earningsOf(req).fleet(hoursOf(req, 24), goneOf(req)));
   }
 
   /**
@@ -54,7 +54,7 @@ export class EarningsController extends Controller {
   @Response<string>(400, "hours is not a whole number from 1 to 168")
   @Get("earnings/ships")
   public async getShipEarnings(@Request() req: ExpressRequest, @Query("hours") _hours?: number): Promise<ShipsEarnings> {
-    return await answer<ShipsEarnings>(req, await earningsOf(req).ships(hoursOf(req, 6)));
+    return await answer<ShipsEarnings>(req, await earningsOf(req).ships(hoursOf(req, 6), goneOf(req)));
   }
 
   /**
@@ -66,7 +66,7 @@ export class EarningsController extends Controller {
   @Response<string>(400, "hours is not a whole number from 1 to 168")
   @Get("earnings/kinds")
   public async getKindEarnings(@Request() req: ExpressRequest, @Query("hours") _hours?: number): Promise<KindsEarnings> {
-    return await answer<KindsEarnings>(req, await earningsOf(req).kinds(hoursOf(req, 6)));
+    return await answer<KindsEarnings>(req, await earningsOf(req).kinds(hoursOf(req, 6), goneOf(req)));
   }
 
   /**
@@ -78,7 +78,7 @@ export class EarningsController extends Controller {
   @Tags("earnings")
   @Get("earnings/contracts")
   public async getContractEarnings(@Request() req: ExpressRequest): Promise<ContractsEarnings> {
-    return await answer<ContractsEarnings>(req, await earningsOf(req).contracts());
+    return await answer<ContractsEarnings>(req, await earningsOf(req).contracts(goneOf(req)));
   }
 
   /**
@@ -91,6 +91,6 @@ export class EarningsController extends Controller {
   public async getCycleEarnings(@Request() req: ExpressRequest, @Query("cycle") _cycle?: string): Promise<CycleEarnings> {
     const cycle = new GoQuery(rawQueryOf(req.url)).get("cycle").toString("latin1");
     if (!isLabelValue(cycle)) throw new TextAnswer(400, "cycle must be 1 to 64 printable ASCII characters");
-    return await answer<CycleEarnings>(req, await earningsOf(req).cycle(cycle));
+    return await answer<CycleEarnings>(req, await earningsOf(req).cycle(cycle, goneOf(req)));
   }
 }

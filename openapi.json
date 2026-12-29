@@ -2280,7 +2280,7 @@
             }
           },
           "503": {
-            "description": "auth-service could not be asked",
+            "description": "auth-service could not be asked, or too many earnings reads are waiting: then Retry-After says when to ask again",
             "content": {
               "application/json": {
                 "schema": {
@@ -2344,7 +2344,7 @@
             }
           },
           "503": {
-            "description": "auth-service could not be asked",
+            "description": "auth-service could not be asked, or too many earnings reads are waiting: then Retry-After says when to ask again",
             "content": {
               "application/json": {
                 "schema": {
@@ -2408,7 +2408,7 @@
             }
           },
           "503": {
-            "description": "auth-service could not be asked",
+            "description": "auth-service could not be asked, or too many earnings reads are waiting: then Retry-After says when to ask again",
             "content": {
               "application/json": {
                 "schema": {
@@ -2462,7 +2462,7 @@
             }
           },
           "503": {
-            "description": "auth-service could not be asked",
+            "description": "auth-service could not be asked, or too many earnings reads are waiting: then Retry-After says when to ask again",
             "content": {
               "application/json": {
                 "schema": {
@@ -2515,7 +2515,7 @@
             }
           },
           "503": {
-            "description": "auth-service could not be asked",
+            "description": "auth-service could not be asked, or too many earnings reads are waiting: then Retry-After says when to ask again",
             "content": {
               "application/json": {
                 "schema": {
@@ -2535,7 +2535,7 @@
             "description": "The `X-Work-Cycle` label: 1 to 64 printable ASCII characters",
             "in": "query",
             "name": "cycle",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }

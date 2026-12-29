@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { Earnings } from "../ledger/earnings";
 import { SqlLedgerStore } from "../ledger/store";
 import { FakeSql } from "../testSupport/fakeSql";
@@ -13,5 +15,22 @@ describe("the earnings statements", () => {
     const [one] = await sent(1);
     expect(one?.match(/SUM\(/g)).toHaveLength(24);
     expect([await sent(1), await sent(24), await sent(25), await sent(168)]).toEqual([[one], [one], [one, one], Array<unknown>(7).fill(one)]);
+  });
+});
+
+describe("the earnings routes in the spec", () => {
+  interface Operation {
+    parameters: { name: string; required: boolean }[];
+    responses: Record<string, { description: string }>;
+  }
+  const spec = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "openapi.json"), "utf8")) as { paths: Record<string, { get: Operation }> };
+  const earnings = Object.entries(spec.paths).filter(([p]) => p.startsWith("/api/agent/v1/earnings"));
+
+  it("say that a busy service answers 503 with Retry-After", () => {
+    expect(earnings.map(([, o]) => o.get.responses["503"]?.description.includes("Retry-After"))).toEqual([true, true, true, true, true]);
+  });
+
+  it("require the cycle", () => {
+    expect(spec.paths["/api/agent/v1/earnings/cycle"]?.get.parameters).toMatchObject([{ name: "cycle", required: true }]);
   });
 });

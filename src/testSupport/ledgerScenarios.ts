@@ -4,12 +4,14 @@
  * and read the entries through the store. The stored copy is in memory in both. Tests import this; nothing else does.
  */
 
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import request from "supertest";
 import { Copy } from "../copy";
 import { HistoryStore } from "../db/history";
 import { GatewayClient } from "../gateway/client";
 import { Ledger } from "../ledger";
-import { Earnings } from "../ledger/earnings";
+import { Earnings, MAX_WAITING_READS } from "../ledger/earnings";
 import type { EntryType, EntryRow, LedgerStore } from "../ledger/store";
 import { createTestApp, stubCentre } from "./createTestApp";
 import { agent, contract, FakeGame, iso, ship, T0, type Json } from "./fakeGame";
@@ -44,7 +46,10 @@ async function harness(make: () => Promise<LedgerHandle>) {
   const copy = new Copy({ store: new MemoryCopyStore(), ledger: new Ledger(store, logLine), universe: () => Promise.resolve(universe.date), gateway, clock, log: logLine });
   // Holds the earnings read that is under way, at its first step.
   let gate: Promise<void> = Promise.resolve();
+  // How many earnings reads got as far as their first step.
+  const begun = { reads: 0 };
   const owner = async () => {
+    begun.reads++;
     await gate;
     return await copy.read.owner();
   };
@@ -65,6 +70,7 @@ async function harness(make: () => Promise<LedgerHandle>) {
     universe,
     centre,
     app,
+    begun,
     /** Holds every earnings read until the returned function is called. */
     hold: (): (() => void) => {
       let open: () => void = () => undefined;
@@ -1169,6 +1175,39 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
         for (const path of ["", "/ships", "/kinds", "/contracts", "/cycle?cycle=m-1"]) await read(path);
         expect([await h.store.ledgers(), await h.entries(), h.game.requests.length]).toEqual(before);
         expect(h.centre.asked).toEqual([]);
+      });
+
+      it("holds only so many reads: the next one is told at once to come back, and reads answer again", async () => {
+        const release = h.hold();
+        const reads = Array.from({ length: MAX_WAITING_READS + 2 }, () => request(h.app).get(`${API}/earnings`).then((r) => r));
+        // While one is held, only a refused read can answer.
+        const refused = await Promise.race(reads);
+        expect([refused.status, refused.headers["retry-after"]]).toEqual([503, "1"]);
+        release();
+        expect((await Promise.all(reads)).map((r) => r.status).sort()).toEqual([...Array<number>(MAX_WAITING_READS + 1).fill(200), 503]);
+        await read("");
+      });
+
+      it("does not run a waiting read whose caller has left", async () => {
+        const release = h.hold();
+        const held = read("");
+        while (h.begun.reads === 0) await new Promise(setImmediate);
+        const server = h.app.listen(0);
+        try {
+          const arrived = new Promise<http.ServerResponse>((resolve) => server.on("request", (_req, res: http.ServerResponse) => { resolve(res); }));
+          const client = http.get(`http://127.0.0.1:${String((server.address() as AddressInfo).port)}${API}/earnings`);
+          client.on("error", () => undefined);
+          const res = await arrived;
+          const closed = new Promise((resolve) => res.once("close", resolve));
+          client.destroy();
+          await closed;
+          release();
+          await held;
+          await read("");
+          expect(h.begun.reads).toBe(2);
+        } finally {
+          server.close();
+        }
       });
 
       it("one read at a time: a second one waits, a trade does not", async () => {

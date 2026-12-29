@@ -381,9 +381,9 @@ Earnings are net: class **work**; investments are reported beside them. A window
 its start; money without an entry in a window that is not covered is `null`, not 0, and `countsSince` says since when it
 counts. Unlabelled money is `byHand` from the first labelled entry on (`labelledSince`) and **unattributed** before it.
 **Unexplained** is the sum of the difference entries, in the fleet read only. `hours` is 1 to 168 (default 24 for the fleet,
-6 for ships and kinds); anything else is a `400`. A contract's `spent` and `net` are `null` unless its accept is in the
+6 for ships and kinds; an empty `hours=` takes the default); anything else is a `400`. A contract's `spent` and `net` are `null` unless its accept is in the
 ledger and labelled, and its fulfil, if there is one, labelled too. The reads run one at a time, so they cannot take the
-connections the trades need.
+connections the trades need; at most 20 wait, and one more is a `503` with `Retry-After`.
 
 A rollback needs nothing for the ledger: the previous image ignores its tables. What it handled meanwhile shows up as one
 difference.
@@ -409,6 +409,7 @@ ever needed to differ between environments.
 | answer window | 30s | `src/ledger/window.ts` | How long after a read a late answer is still held against it |
 | earnings window | 168 h | `src/ledger/earnings.ts` | Most `hours` an earnings read takes (one universe) |
 | hour windows per statement | 24 | `src/ledger/earnings.ts` | The fleet read's one statement text, sent as often as `hours` needs |
+| earnings reads waiting | 20 | `src/ledger/earnings.ts` | Behind the one under way; one more is a `503` with `Retry-After: 1` |
 | introspection answer | 64 KiB | clerk-client | auth-service's answer; anything larger is a `503` |
 | default / max `limit` | 100 / 1000 | `src/controllers/history.controller.ts` | `GET /transactions` page size and ceiling |
 | `headersTimeout` / `requestTimeout` | 10s / 30s | `src/server.ts` | Slow inbound clients |

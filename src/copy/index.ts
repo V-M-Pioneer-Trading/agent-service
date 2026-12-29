@@ -10,7 +10,7 @@
  */
 
 import type { Caller, GatewayClient } from "../gateway/client";
-import { instantOfDate, toRfc3339 } from "../db/time";
+import { rfc3339OfMillis } from "../db/time";
 import type { UniverseSource } from "../authStatus";
 import type { Ledger } from "../ledger";
 import { Applier, type ApplyInput } from "./apply";
@@ -40,8 +40,6 @@ export interface CopyStatus {
   readonly startedAt: string;
   readonly latestDifferenceId: bigint;
 }
-
-const rfc3339 = (ms: number): string => toRfc3339(instantOfDate(new Date(ms)));
 
 export class Copy {
   readonly read: CopyReader;
@@ -81,7 +79,7 @@ export class Copy {
 
   async status(): Promise<CopyStatus> {
     const at = await this.store.lastReconciledAt();
-    return { lastReconciledAt: at === null ? null : rfc3339(at), reconciling: this.running !== null, startedAt: rfc3339(this.startedAt), latestDifferenceId: await this.store.latestDifferenceId() };
+    return { lastReconciledAt: at === null ? null : rfc3339OfMillis(at), reconciling: this.running !== null, startedAt: rfc3339OfMillis(this.startedAt), latestDifferenceId: await this.store.latestDifferenceId() };
   }
 
   differences(after: bigint): Promise<Difference[]> {
