@@ -104,12 +104,23 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   balances (`ledger/settle.ts`, which says the rules); a gap is one `difference` entry. A movement received up to 30 s after the
   read holds the ledger against it again, so an answer the read had counted gets an opposite `difference`: readers **sum**
   differences, never count them. `Ledger.record` returns the balance the ledger vouches for and `apply` writes that into the
-  stored agent, so a delayed answer does not put an old balance back. The last read vouches only for an answer received within
-  30 s of it whose settlement placed every movement.
-* **Known limits of the ledger.** An answer lost and another one late over the same read cannot be placed: the ledger stays
-  uneven until the next reconcile. A new universe with the same agent symbol and headquarters is noticed only at the next
-  reconcile, and not at all without a readable reset date (the jump is then one `difference`). Whatever calls the game past our
-  services (spacetraders-mcp-server) appears only as a difference.
+  stored agent, so a delayed answer does not put an old balance back. Only a running ledger vouches, and an older answer changes
+  only a row with the same headquarters. Two things confirm the accounted balance: a movement received in the last 30 s that
+  left it and did not happen before this answer, or the last read, when this answer's settlement placed every movement. A read
+  that does not contain the ledger's opening movement is not compared.
+* **Known limits of the ledger.** All but the reset ones are repaired by the next reconcile that starts after the answers are in.
+  - An answer lost and another one late over the same read, or movements whose amounts bring the balance back exactly, cannot
+    always be placed: usually nothing is written until the next reconcile. If a missing answer makes a wrong place look right,
+    a `difference` is written and the next reconcile adds the opposite one; both stay, their sum is right.
+  - After a lost answer the stored agent's credits can be wrong until the next reconcile or a later answer.
+  - A movement without a game time (accept, fulfil) from before the opening, received up to 30 s after it, is counted when
+    another movement lies between it and the opening. A `difference` takes it back.
+  - Reset: an old-universe answer received after the new universe was read replaces the stored agent until the next reconcile
+    (as before the ledger).
+  - Reset with the same agent symbol and headquarters: noticed only at the next reconcile. Until then new movements go to the old
+    ledger and stay there. Without a readable reset date, or while the ledger has no date yet, it is not noticed at all: the
+    jump in credits is then one `difference`.
+  - Whatever calls the game past our services (spacetraders-mcp-server) appears only as a difference.
 * **Controllers** write their answers themselves (`controllers/support.ts`): tsoa would 204 a null list and
   cannot print a bigint. `controllers/models.ts` is the spec's view of the same shapes, and a type
   assertion there fails the build if it drifts from the decoder. Path symbols are read from
@@ -166,7 +177,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/controllers/*.controller.ts` | The routes, tsoa-annotated; they shape requests and responses | `gateway`, `db`, `persistence` |
 | `src/controllers/support.ts`, `models.ts` | Answer writers, path-symbol helpers; the spec's view of the shapes | `http`, `gateway` |
 | `src/handControl.ts` | The autopilot gate: `requireHandControl(req, ship)`, `createFetchVerdict`, the 409/503 refusal (answered as JSON by the app error handler). Called by every route that acts on one ship, after body validation and before the gateway | `clerk-client` (`kindOf`), `http/muxCompat` |
-| `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the five `copy_*` tables), `mutex.ts` | `gateway`, `db`, `ledger` |
+| `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the five `copy_*` tables), `mutex.ts` | `gateway`, `db`, `ledger`, `authStatus` |
 | `src/ledger/` | The money ledger (meta#474): `index.ts` (`Ledger`), `settle.ts` (a read of the game against the movements), `store.ts` (the `ledger` and `ledger_entry` tables) | `db` |
 | `src/authStatus.ts` | The universe's reset date from auth-service's public status (2 s, no retry, unknown on any failure); the URL is `AUTH_INTROSPECTION_URL` with `/status` for `/introspect` | stdlib |
 | `src/gateway/` | The only outbound HTTP to st-gateway: `client.ts`, `decode.ts`, `schema.ts`, `json.ts`, `location.ts`, `errors.ts` | stdlib |
@@ -219,8 +230,8 @@ Stated so a violation is recognisable in review:
 11. **`UpstreamError.message` is the upstream's own sentence and nothing else.** Where the call happened goes in
     the endpoint field, and a 504's transport error stays out of the caller's body (it names the internal gateway).
 12. **A caller that hangs up is not a gateway failure** (`CallerGone`).
-13. **One question to auth-service per request, and no other verification path.** 1 s timeout, no retry, no
-    cache. Every failure is the one `503`. A bad token is a `401` on every method, never a visitor. `kind` is the
+13. **One question to auth-service per request to verify the caller, and no other verification path.** 1 s timeout, no retry, no
+    cache. (A reconcile also reads the public reset date, `authStatus.ts`, which verifies nothing.) Every failure is the one `503`. A bad token is a `401` on every method, never a visitor. `kind` is the
     centre's answer, never derived from `sub`. Scopes match by exact membership only.
 14. **A ledger entry is never changed or deleted, and a ledger write never fails a request.** The ledger tables are never
     truncated, not after a rollback either. Every answer of an action that moves credits reaches `Ledger.record`.

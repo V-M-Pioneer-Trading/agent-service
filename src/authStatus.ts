@@ -7,6 +7,7 @@
 /** The reset date as an RFC 3339 instant, or null when it could not be read. Never rejects. */
 export type UniverseSource = () => Promise<string | null>;
 
+/** The longest a reconcile waits for the reset date, its connection and body included, before it goes on without one. */
 export const STATUS_TIMEOUT_MS = 2000;
 /** An answer longer than this is refused unread. The status body is a few hundred bytes. */
 export const MAX_STATUS_BYTES = 64 * 1024;

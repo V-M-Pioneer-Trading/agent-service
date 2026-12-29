@@ -632,6 +632,93 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
         await h.apply("/my/ships/S-1/purchase", sale(1150, { type: "PURCHASE", timestamp: later(1300) }));
         expect((await books()).at(-1)?.[2]).toBe(1100n);
         expect(await stored()).toBe(1150);
+        // Neither a priced-0 answer nor the same one again settles anything, so the read vouches for neither.
+        await h.apply("/my/ships/S-1/refuel", { agent: agent("MINE", 1150), transaction: trade({ totalPrice: 0 }) });
+        expect(await stored()).toBe(1150);
+        await h.apply("/my/ships/S-1/purchase", sale(1150, { type: "PURCHASE", timestamp: later(1300) }));
+        expect(await stored()).toBe(1150);
+      });
+
+      const refuelled = async (credits: number, at: number): Promise<void> => {
+        await h.apply("/my/ships/S-1/refuel", { agent: agent("MINE", credits), transaction: trade({ totalPrice: 72, timestamp: later(at) }) });
+      };
+
+      it("not the balance after a lost refuel, though an earlier sale left the ledger's", async () => {
+        await started();
+        // Lost: a refuel of 72, to 1,028. Then a sale of 4,000 and another refuel of 72.
+        await send(sale(5028, { totalPrice: 4000, timestamp: later(2000) }));
+        await refuelled(4956, 3000);
+        expect((await books()).at(-1)?.[2]).toBe(5028n);
+        expect(await stored()).toBe(4956);
+      });
+
+      it("an answer without a game time, after a later one: the balance that one left", async () => {
+        await started();
+        await send(saleTo(1300));
+        await h.apply("/my/contracts/C-1/accept", { agent: agent("MINE", 1200), contract: contract("C-1", { accepted: true }) });
+        expect((await books()).at(-1)?.[2]).toBe(1300n);
+        expect(await stored()).toBe(1300);
+      });
+    });
+
+    describe("a read that cannot be placed", () => {
+      /** A sale of `price` that leaves `credits`, made `at` ms after the first. */
+      const sold = async (credits: number, price: number, at: number): Promise<void> => {
+        await send(sale(credits, { totalPrice: price, timestamp: later(at) }));
+      };
+
+      it("a movement that fits both in and out is not placed: nothing is written, also not at the next reconcile", async () => {
+        await reconcile(1000);
+        await sold(1007, 7, 1000);
+        await h.apply("/my/ships/S-1/purchase", sale(957, { type: "PURCHASE", totalPrice: 50, timestamp: later(2000) }));
+        await reconcile(957);
+        await sold(1007, 50, 3000);
+        expect(await differences()).toEqual([]);
+        await reconcile(1007);
+        expect(await differences()).toEqual([]);
+        await allSay(1007n);
+      });
+
+      /** Starts a reconcile whose agent read says `credits` and whose walk waits; returns how to end it. */
+      const walking = async (credits: number): Promise<() => Promise<void>> => {
+        h.game.agent = agent("MINE", credits);
+        h.game.holdTarget = "/proxy/my/ships";
+        const running = h.post("/copy/reconcile").then((r) => r.status);
+        await h.game.held_();
+        return async () => {
+          h.game.release();
+          expect(await running).toBe(200);
+          h.game.holdTarget = null;
+        };
+      };
+
+      it("a read from before the opening, the opener a window later: no difference", async () => {
+        const end = await walking(1000);
+        h.time.now += 35_000;
+        // A sale of 50 to 1,050, then one of 100 to 1,150: the second answers first and opens the ledger.
+        await sold(1150, 100, 2000);
+        await sold(1050, 50, 1000);
+        await end();
+        expect(await differences()).toEqual([]);
+        await reconcile(1150);
+        expect(await differences()).toEqual([]);
+      });
+
+      it("a read from before the opening, the opener within a window and out by its balance: no difference", async () => {
+        const end = await walking(1000);
+        // +50 (before the opening), +100 the opener, -150 (lost), +50: the balance is back where the read was.
+        await sold(1150, 100, 2000);
+        await sold(1050, 50, 3000);
+        await end();
+        expect(await differences()).toEqual([]);
+      });
+
+      it("a late answer that settles against a read from before the opening: no difference", async () => {
+        const end = await walking(1000);
+        await sold(1150, 100, 2000);
+        await end();
+        await sold(1050, 50, 3000);
+        expect(await differences()).toEqual([]);
       });
     });
 
@@ -683,6 +770,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
       const OLD = "2026-12-06T00:00:00.000Z";
       const NEW = "2026-12-13T00:00:00.000Z";
       const dates = async (): Promise<(string | null)[]> => (await h.store.ledgers()).map((l) => l.resetDate);
+      const stored = async (): Promise<number> => ((await h.get("/copy/agent")).body as { credits: number }).credits;
 
       it("the first date read is filled in; the same or an older one changes nothing, and the comparison runs", async () => {
         await started();
@@ -734,6 +822,28 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
         await send(saleTo(175100));
         expect((await h.apply("/my/ships/S-1/sell", saleTo(1200), { receivedAt: before })).status).toBe(204);
         expect(await books()).toEqual([[1000n, 200n, 1200n], [175000n, 100n, 175100n]]);
+        expect(await stored()).toBe(175100);
+      });
+
+      it("a late answer of an old ledger that never got a date leaves the row of the new headquarters alone", async () => {
+        await started();
+        const before = iso(h.time.now);
+        h.universe.date = NEW;
+        h.game.agent = { ...agent("MINE", 175000), headquarters: "X9-Z-1" };
+        expect((await h.post("/copy/reconcile")).status).toBe(200);
+        expect((await h.apply("/my/ships/S-1/sell", saleTo(1200), { receivedAt: before })).status).toBe(204);
+        expect((await books())[0]).toEqual([1000n, 200n, 1200n]);
+        expect(await stored()).toBe(175000);
+      });
+
+      it("a new universe's answer after the end: its own balance is written", async () => {
+        await started();
+        h.universe.date = OLD;
+        await reconcile(1100);
+        h.universe.date = NEW;
+        await reconcile(175000);
+        await send(saleTo(175100));
+        expect(await stored()).toBe(175100);
       });
     });
 

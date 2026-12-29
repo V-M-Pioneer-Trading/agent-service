@@ -78,6 +78,8 @@ export interface LedgerStore {
   entries(ledgerId: bigint): Promise<EntryRow[]>;
   /** Those received at `from` or later. */
   entriesFrom(ledgerId: bigint, from: number): Promise<EntryRow[]>;
+  /** Whether a movement received at `from` or later left `credits` and happened at `occurredFrom` or later (null: whenever). */
+  leftBalance(ledgerId: bigint, credits: bigint, from: number, occurredFrom: number | null): Promise<boolean>;
   has(ledgerId: bigint, movementKey: string): Promise<boolean>;
   /** Adds the entry and sets its ledger's accounted credits; call it inside `transaction`. */
   add(entry: EntryRow, accountedCredits: bigint): Promise<void>;
@@ -169,6 +171,14 @@ export class SqlLedgerStore implements LedgerStore {
 
   async entriesFrom(ledgerId: bigint, from: number): Promise<EntryRow[]> {
     return (await this.sql.execute(`SELECT ${ENTRY_COLUMNS} FROM ledger_entry WHERE ledger_id = ? AND received_at >= ? ORDER BY id ASC`, [ledgerId.toString(), toDatetime(from)])).map(entryOf);
+  }
+
+  async leftBalance(ledgerId: bigint, credits: bigint, from: number, occurredFrom: number | null): Promise<boolean> {
+    const found = await this.sql.execute(
+      `SELECT id FROM ledger_entry WHERE ledger_id = ? AND received_at >= ? AND credits_after = ? AND type <> 'difference'${occurredFrom === null ? "" : " AND occurred_at >= ?"} LIMIT 1`,
+      [ledgerId.toString(), toDatetime(from), credits.toString(), ...(occurredFrom === null ? [] : [toDatetime(occurredFrom)])],
+    );
+    return found.length > 0;
   }
 
   async has(ledgerId: bigint, movementKey: string): Promise<boolean> {

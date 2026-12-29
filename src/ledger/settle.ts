@@ -8,8 +8,9 @@
  *  1. what was received before the read was sent, and every difference, is in the read; what was received more than an answer
  *     window after the read's answer is not;
  *  2. a movement in between is in when it left the read's balance, or the balance another one that is in started from; it is out
- *     when it started from the read's balance, or from the balance another one that is out left. In wins;
- *  3. while one cannot be placed, nothing is written: a later answer may place it.
+ *     when it started from the read's balance, or from the balance another one that is out left. One that fits both is not placed;
+ *  3. while one cannot be placed, nothing is written: a later answer or read may place it;
+ *  4. a read without the movement that opened the ledger is from before the opening: nothing is written against it.
  */
 
 import { createHash } from "node:crypto";
@@ -30,6 +31,7 @@ function outOf(entries: readonly EntryRow[], read: CheckedRead): EntryRow[] | nu
   const inside = movements.filter((e) => e.receivedAt <= read.sentAt);
   const outside = movements.filter((e) => e.receivedAt > read.receivedAt + ANSWER_WINDOW_MS);
   const open = new Set(movements.filter((e) => !inside.includes(e) && !outside.includes(e)));
+  const inByTime = inside.length;
   const place = (into: EntryRow[], fits: (e: EntryRow) => boolean): void => {
     for (let found = true; found; ) {
       found = false;
@@ -42,15 +44,22 @@ function outOf(entries: readonly EntryRow[], read: CheckedRead): EntryRow[] | nu
     }
   };
   place(inside, (e) => after(e) === read.credits || inside.some((i) => after(e) === before(i)));
-  place(outside, (e) => before(e) === read.credits || outside.some((o) => before(e) === after(o)));
+  const startsOut = (e: EntryRow): boolean => before(e) === read.credits || outside.some((o) => before(e) === after(o));
+  place(outside, startsOut);
+  // In by its balance, and it fits out as well.
+  if (inside.slice(inByTime).some(startsOut)) return null;
   return open.size === 0 ? outside : null;
 }
 
 /** Writes the difference between the read and the ledger, if there is one. Returns its amount; null when a movement cannot be placed. */
 export async function settle(tx: LedgerStore, ledger: LedgerRow, read: CheckedRead, trigger: Trigger): Promise<bigint | null> {
   // Older entries are in the read; one of them can still be what an answer under way at the read chains onto.
-  const out = outOf(await tx.entriesFrom(ledger.id, read.sentAt - ANSWER_WINDOW_MS), read);
+  const entries = await tx.entriesFrom(ledger.id, read.sentAt - ANSWER_WINDOW_MS);
+  const out = outOf(entries, read);
   if (out === null) return null;
+  // A ledger opened after the read was sent has its opener first here. A read without it is from before the opening.
+  const [opener] = entries;
+  if (ledger.countsSince > read.sentAt && opener !== undefined && out.includes(opener)) return null;
   const amount = read.credits - (ledger.accountedCredits - out.reduce((sum, e) => sum + e.amount, 0n));
   if (amount === 0n) return 0n;
   await tx.add(

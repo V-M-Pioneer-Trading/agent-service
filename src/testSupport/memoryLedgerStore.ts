@@ -44,6 +44,10 @@ export class MemoryLedgerStore implements LedgerStore {
   async entriesFrom(ledgerId: bigint, from: number): Promise<EntryRow[]> {
     return this.state.entries.filter((e) => e.ledgerId === ledgerId && e.receivedAt >= from);
   }
+  async leftBalance(ledgerId: bigint, credits: bigint, from: number, occurredFrom: number | null): Promise<boolean> {
+    const found = await this.entriesFrom(ledgerId, from);
+    return found.some((e) => e.type !== "difference" && e.creditsAfter === credits && (occurredFrom === null || e.occurredAt >= occurredFrom));
+  }
   async has(ledgerId: bigint, movementKey: string): Promise<boolean> {
     return this.state.entries.some((e) => e.ledgerId === ledgerId && e.movementKey === movementKey);
   }

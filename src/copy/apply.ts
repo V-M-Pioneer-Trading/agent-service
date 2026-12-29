@@ -3,7 +3,7 @@
  * the cargo, the agent or the contract, and `apply` writes them into the copy without a read of the game.
  *
  * One path table (`ACTIONS`) holds every action family: which path, which answer parts, and what each part changes. An answer older
- * than the row it would change is dropped (`answeredAt`), a part for a ship or contract the copy does not have is ignored unless it
+ * than the row it would change is dropped (`answeredAt`; the stored agent still takes a balance the ledger vouches for), a part for a ship or contract the copy does not have is ignored unless it
  * is the whole object (a purchased ship, an accepted contract), and nothing here ever fails the action's caller: errors are logged,
  * like the history writes (persistence.ts).
  */
@@ -339,12 +339,15 @@ async function write(tx: CopyStore, parts: Parts, at: number, vouched: bigint | 
   const agent = await tx.agent();
   if (agent === null) return;
 
-  // An answer older than the row changes nothing but the balance the ledger vouches for: it arrived late, the money did not.
   if (parts.agent?.symbol === agent.symbol) {
-    const newer = agent.answeredAt <= at;
-    if (newer || vouched !== null) {
-      const next = newer ? parts.agent : parse(agentSchema, agent.doc);
-      await tx.putAgent({ symbol: agent.symbol, doc: stringify(vouched === null ? next : { ...next, credits: vouched }), answeredAt: newer ? at : agent.answeredAt });
+    if (agent.answeredAt <= at) {
+      const next = vouched === null ? parts.agent : { ...parts.agent, credits: vouched };
+      await tx.putAgent({ symbol: agent.symbol, doc: stringify(next), answeredAt: at });
+    } else if (vouched !== null) {
+      // An answer older than the row changes nothing but the balance the ledger vouches for: it arrived late, the money did not.
+      // With other headquarters than the row's it is another universe's.
+      const stored = parse(agentSchema, agent.doc);
+      if (stored.headquarters === parts.agent.headquarters) await tx.putAgent({ symbol: agent.symbol, doc: stringify({ ...stored, credits: vouched }), answeredAt: agent.answeredAt });
     }
   }
 

@@ -105,18 +105,20 @@ function isBeforeOpening(ledger: LedgerRow, m: Recorded, amount: bigint): boolea
 }
 
 /**
- * The accounted credits, when a balance the game reported confirms them: the credits after of a movement recorded in the last
- * answer window, or the last read's. A delayed answer's own balance is older than that. The read confirms them only for an answer
- * received within a window of it, and not when the settlement that answer triggered left a movement unplaced (`placed`): a
- * balance that came back to the read's can hide a lost answer.
+ * The accounted credits of a running ledger, when a balance the game reported confirms them: the credits after of a movement
+ * received in the last answer window that did not happen before this answer, or the last read's. The read confirms them only when
+ * this answer's settlement placed every movement (`placed`): a balance that came back to the read's can hide a lost answer.
  */
-async function vouched(tx: LedgerStore, ledger: LedgerRow, m: Recorded, placed = true): Promise<bigint | null> {
-  const { accountedCredits, checkedReceivedAt } = ledger;
-  const readCounts = placed && checkedReceivedAt !== null && m.receivedAt <= checkedReceivedAt + ANSWER_WINDOW_MS;
-  if (readCounts && accountedCredits === ledger.checkedCredits) return accountedCredits;
-  const recent = await tx.entriesFrom(ledger.id, m.recordedAt - ANSWER_WINDOW_MS);
-  return recent.some((e) => e.type !== "difference" && e.creditsAfter === accountedCredits) ? accountedCredits : null;
+async function vouched(tx: LedgerStore, ledger: LedgerRow, m: Recorded, placed = false): Promise<bigint | null> {
+  const { accountedCredits } = ledger;
+  if (ledger.endedAt !== null) return null;
+  if (placed && accountedCredits === ledger.checkedCredits) return accountedCredits;
+  const left = await tx.leftBalance(ledger.id, accountedCredits, m.recordedAt - ANSWER_WINDOW_MS, millisOf(m.gameTime));
+  return left ? accountedCredits : null;
 }
+
+/** An answer that left the accounted balance and is itself recent confirms it: every answer that arrives in order. */
+const confirmsItself = (m: Recorded, accountedCredits: bigint): boolean => m.agent.credits === accountedCredits && m.recordedAt - m.receivedAt <= ANSWER_WINDOW_MS;
 
 const orNull = (text: string): string | null => (text === "" ? null : text);
 
@@ -213,12 +215,13 @@ export class Ledger {
       const now = { ...ledger, accountedCredits };
       const { checkedSentAt: sentAt, checkedReceivedAt: receivedAt, checkedCredits } = ledger;
       // The last read may already have counted this movement: hold the ledger against it again.
-      if (sentAt !== null && receivedAt !== null && checkedCredits !== null && m.receivedAt <= receivedAt + ANSWER_WINDOW_MS) {
-        const difference = await settle(tx, now, { sentAt, receivedAt, credits: checkedCredits }, { receivedAt: m.receivedAt, key });
-        return await vouched(tx, { ...now, accountedCredits: accountedCredits + (difference ?? 0n) }, m, difference !== null);
-      }
+      const settles = sentAt !== null && receivedAt !== null && checkedCredits !== null && m.receivedAt <= receivedAt + ANSWER_WINDOW_MS;
+      const difference = settles ? await settle(tx, now, { sentAt, receivedAt, credits: checkedCredits }, { receivedAt: m.receivedAt, key }) : null;
       // A ledger this answer opened confirms nothing but the answer itself.
-      return opens ? null : await vouched(tx, now, m);
+      if (opens && !settles) return null;
+      const settled = { ...now, accountedCredits: accountedCredits + (difference ?? 0n) };
+      if (!opens && settled.endedAt === null && confirmsItself(m, settled.accountedCredits)) return settled.accountedCredits;
+      return await vouched(tx, settled, m, difference !== null);
     });
   }
 }

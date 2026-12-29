@@ -333,7 +333,7 @@ the answer's transaction names the path's ship (a repair's `ship.symbol` must to
 the row. Known limit: a reconcile that read the ship before the scrap and settles after puts it back until the next reconcile. An exact
 duplicate delivery of one transfer answer (same `receivedAt`) applies the receiver's units twice: fleet-service sends each answer once
 with no retry, and a strict comparison would drop a real second transfer in the same millisecond. An answer is dropped only when
-older than its row.
+older than its row; the stored agent's credits alone still follow a balance the ledger vouches for.
 
 **Rollback runbook.** The copy tables are inert for the previous image. After reverting this PR and before rolling forward
 again, empty all five (`TRUNCATE TABLE copy_ship, copy_contract, copy_agent, copy_state, copy_difference`, one statement each),
@@ -417,7 +417,7 @@ up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
 | `copy_ship`, `copy_contract` | `apply`, reconcile | `GET /copy/ships`, `/copy/contracts` (one row per ship or contract: `doc` is the object as written by `stringifyJson`, `position` the game's order) |
 | `copy_agent`, `copy_state` | `apply`, reconcile | `/copy/agent`, `GET /copy` (one row each) |
 | `copy_difference` | reconcile | `GET /copy/differences` |
-| `ledger`, `ledger_entry` | every applied answer that moved credits | no route yet (one ledger per agent and headquarters, one row per movement; kept forever) |
+| `ledger`, `ledger_entry` | every applied answer that moved credits; a reconcile writes `difference` rows and the `checked_*`, `reset_date` and `ended_at` columns | no route yet (one ledger per agent and headquarters, one row per movement; kept forever) |
 
 Money columns are `BIGINT`. A late-game agent's credit balance passes `INT`'s ceiling of
 2,147,483,647, at which point MySQL in strict mode rejects the insert and in non-strict mode
