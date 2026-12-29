@@ -6,6 +6,7 @@
 import type { Request, Response } from "express";
 import type { Copy } from "../copy";
 import type { HistoryStore } from "../db/history";
+import type { Earnings } from "../ledger/earnings";
 import type { Caller, GatewayClient } from "../gateway/client";
 import { sendJson } from "../http/json";
 
@@ -13,12 +14,19 @@ export const GATEWAY_LOCAL = "gateway";
 export const HISTORY_LOCAL = "history";
 export const ERROR_LOG_LOCAL = "errorLog";
 export const COPY_LOCAL = "copy";
+export const EARNINGS_LOCAL = "earnings";
 
 /** The client the app was built with (server.ts puts it in app.locals). */
 export const gatewayOf = (req: Request): GatewayClient => req.app.locals[GATEWAY_LOCAL] as GatewayClient;
 
 /** The stored copy of the game (the app was built with it). */
 export const copyOf = (req: Request): Copy => req.app.locals[COPY_LOCAL] as Copy;
+
+/** The reads of the money ledger (the app was built with them). */
+export const earningsOf = (req: Request): Earnings => req.app.locals[EARNINGS_LOCAL] as Earnings;
+
+/** Whether the caller has hung up. */
+export const goneOf = (req: Request) => (): boolean => req.socket.destroyed;
 
 /** The history tables (the app was built with them). */
 export const historyOf = (req: Request): HistoryStore => req.app.locals[HISTORY_LOCAL] as HistoryStore;

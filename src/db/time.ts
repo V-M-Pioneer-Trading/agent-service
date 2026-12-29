@@ -67,6 +67,9 @@ export function fromSqlTime(text: string): string {
   return `${m[1]}T${m[2]}Z`;
 }
 
+/** A time kept as milliseconds since the epoch, as the answers print it. */
+export const rfc3339OfMillis = (ms: number): string => toRfc3339(instantOfDate(new Date(ms)));
+
 /** The parameter text for a DATETIME(3) column that holds a time kept as milliseconds since the epoch. */
 export const toDatetime = (ms: number): string => toSqlTime(instantOfDate(new Date(ms)));
 

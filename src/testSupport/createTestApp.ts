@@ -10,6 +10,7 @@ import type { Sql } from "../db/sql";
 import { GatewayClient } from "../gateway/client";
 import type { Verdict } from "../handControl";
 import { Ledger } from "../ledger";
+import { Earnings } from "../ledger/earnings";
 import { createApp, type AppDeps } from "../server";
 import { MemoryCopyStore } from "./memoryCopyStore";
 import { MemoryLedgerStore } from "./memoryLedgerStore";
@@ -38,6 +39,8 @@ export const noHistory = new HistoryStore({
 /** A copy with nothing in it and no game behind it: reads answer 503, applies do nothing. */
 export const noCopy = new Copy({ store: new MemoryCopyStore(), ledger: new Ledger(new MemoryLedgerStore(), () => undefined), gateway: noGateway, log: () => undefined });
 
+export const noEarnings = new Earnings({ store: new MemoryLedgerStore(), agent: () => noCopy.read.owner() });
+
 export function stubCentre(answer: CenterAnswer = { state: "unavailable" }) {
   const asked: string[] = [];
   const introspector: Introspector = {
@@ -60,6 +63,7 @@ export function createTestApp(overrides: Partial<AppDeps> = {}, centre = stubCen
     gateway: noGateway,
     history: noHistory,
     copy: noCopy,
+    earnings: noEarnings,
     verdictSource: allowAll,
     ...overrides,
   });

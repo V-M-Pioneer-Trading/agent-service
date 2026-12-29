@@ -11,6 +11,9 @@ import { TextAnswer } from "./json";
 
 const VALUE = /^[\x20-\x7e]{1,64}$/;
 
+/** Whether a label could hold this text. */
+export const isLabelValue = (text: string): boolean => VALUE.test(text);
+
 /** A header's one value; null when it was not sent. */
 function one(req: IncomingMessage, name: string): string | null {
   // headersDistinct keeps a repeated header apart; `headers` would join the lines into one value.

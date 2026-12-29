@@ -65,6 +65,14 @@ export class CopyReader {
     return decodeAgent(row.doc);
   }
 
+  /** Whose game the copy is: the agent's symbol and headquarters; null while there is no copy. */
+  async owner(): Promise<{ symbol: string; headquarters: string } | null> {
+    const row = await this.store.agent();
+    if (row === null) return null;
+    const { symbol, headquarters } = decodeAgent(row.doc);
+    return { symbol, headquarters };
+  }
+
   /** Every ship, in the game's order; `[]` only when the game has none. */
   async ships(now: number): Promise<Ship[]> {
     await this.loaded();

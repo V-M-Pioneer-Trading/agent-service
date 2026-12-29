@@ -3,7 +3,7 @@
  * both. A transaction works on a copy of the state and replaces the state when it resolves.
  */
 
-import type { CheckedRead, EntryRow, LedgerRow, LedgerStore, NewLedger } from "../ledger/store";
+import type { CheckedRead, EntryRow, LedgerRow, LedgerStore, NewLedger, SumQuery, SumRow, Who } from "../ledger/store";
 
 interface State {
   ledgers: LedgerRow[];
@@ -18,6 +18,26 @@ export class MemoryLedgerStore implements LedgerStore {
   }
 
   /* eslint-disable @typescript-eslint/require-await -- these implement Promise-returning interfaces; async keeps a throw a rejection, as in the real implementation */
+  async sums({ ledgerId, by, windows, labelledSince, cycle }: SumQuery): Promise<SumRow[]> {
+    const column = { none: null, ship: "shipSymbol", kind: "labelKind", contract: "contractId" } as const;
+    const groups = new Map<string, SumRow>();
+    windows.forEach((range, window) => {
+      for (const e of this.state.entries) {
+        if (e.ledgerId !== ledgerId || (cycle !== undefined && e.labelCycle !== cycle) || (by === "contract" && e.contractId === null)) continue;
+        if (range !== null && (e.receivedAt < range.from || e.receivedAt >= range.to)) continue;
+        const name = column[by];
+        const key = name === null ? null : e[name];
+        const who: Who = e.labelKind !== null ? "labelled" : labelledSince !== null && e.receivedAt >= labelledSince ? "byHand" : "unattributed";
+        const id = JSON.stringify([window, key, e.type, e.class, who]);
+        const sum = groups.get(id) ?? { window, key, type: e.type, class: e.class, who, amount: 0n, firstAt: e.receivedAt, lastAt: e.receivedAt };
+        groups.set(id, { ...sum, amount: sum.amount + e.amount, firstAt: Math.min(sum.firstAt, e.receivedAt), lastAt: Math.max(sum.lastAt, e.receivedAt) });
+      }
+    });
+    return [...groups.values()];
+  }
+  async firstLabelledAt(): Promise<number | null> {
+    return this.state.entries.find((e) => e.labelKind !== null)?.receivedAt ?? null;
+  }
   async ledgers(): Promise<LedgerRow[]> {
     return [...this.state.ledgers];
   }

@@ -4,11 +4,14 @@
  * and read the entries through the store. The stored copy is in memory in both. Tests import this; nothing else does.
  */
 
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import request from "supertest";
 import { Copy } from "../copy";
 import { HistoryStore } from "../db/history";
 import { GatewayClient } from "../gateway/client";
 import { Ledger } from "../ledger";
+import { Earnings, MAX_WAITING_READS } from "../ledger/earnings";
 import type { EntryType, EntryRow, LedgerStore } from "../ledger/store";
 import { createTestApp, stubCentre } from "./createTestApp";
 import { agent, contract, FakeGame, iso, ship, T0, type Json } from "./fakeGame";
@@ -41,7 +44,18 @@ async function harness(make: () => Promise<LedgerHandle>) {
   // What auth-service would say the universe's reset date is; null: it could not be read.
   const universe = { date: null as string | null };
   const copy = new Copy({ store: new MemoryCopyStore(), ledger: new Ledger(store, logLine), universe: () => Promise.resolve(universe.date), gateway, clock, log: logLine });
-  const app = createTestApp({ gateway, copy, history: new HistoryStore(new FakeSql()), errorLog: () => undefined }, stubCentre(WRITER)).app;
+  // Holds the earnings read that is under way, at its first step.
+  let gate: Promise<void> = Promise.resolve();
+  // How many earnings reads got as far as their first step.
+  const begun = { reads: 0 };
+  const owner = async () => {
+    begun.reads++;
+    await gate;
+    return await copy.read.owner();
+  };
+  const earnings = new Earnings({ store, agent: owner, clock });
+  const centre = stubCentre(WRITER);
+  const app = createTestApp({ gateway, copy, earnings, history: new HistoryStore(new FakeSql()), errorLog: () => undefined }, centre).app;
   type Headers = Record<string, string>;
   const post = (path: string, body?: string, headers: Headers = {}) => {
     const r = request(app).post(`${API}${path}`).set("Authorization", SESSION).set("Content-Type", "application/json").set(headers);
@@ -54,6 +68,17 @@ async function harness(make: () => Promise<LedgerHandle>) {
     time,
     store: handle.store,
     universe,
+    centre,
+    app,
+    begun,
+    /** Holds every earnings read until the returned function is called. */
+    hold: (): (() => void) => {
+      let open: () => void = () => undefined;
+      gate = new Promise((resolve) => {
+        open = resolve;
+      });
+      return open;
+    },
     fail: (reason: string | null): void => {
       broken = reason;
     },
@@ -844,6 +869,360 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
         await reconcile(175000);
         await send(saleTo(175100));
         expect(await stored()).toBe(175100);
+      });
+    });
+
+    describe("earnings", () => {
+      const HOUR = 3600 * 1000;
+      const stamp = (ms: number): string => iso(ms).replace(/\.?0+Z$/, "Z");
+      const AUTO = { "X-Work-Kind": "mining", "X-Work-Cycle": "m-1" };
+      const contractWork = (id: string) => ({ "X-Work-Kind": "contract", "X-Work-Cycle": "k-1", "X-Work-Contract": id });
+      /** The credits the game holds: every action below moves them. */
+      let balance = 0;
+      beforeEach(async () => {
+        balance = 10_000;
+        await reconcile(balance);
+      });
+
+      const applied = async (path: string, data: Json, headers: Record<string, string> = {}): Promise<void> => {
+        expect((await h.apply(path, data, { headers })).status).toBe(204);
+      };
+      const goods = { sell: ["SELL", "IRON", 1], purchase: ["PURCHASE", "IRON", -1], refuel: ["PURCHASE", "FUEL", -1] } as const;
+      const act = async (action: keyof typeof goods, price: number, headers?: Record<string, string>, shipSymbol = "S-1", good?: string): Promise<void> => {
+        const [type, tradeSymbol, sign] = goods[action];
+        balance += sign * price;
+        const transaction = trade({ shipSymbol, type, tradeSymbol: good ?? tradeSymbol, totalPrice: price, timestamp: iso(h.time.now) });
+        await applied(`/my/ships/${shipSymbol}/${action}`, { agent: agent("MINE", balance), cargo, transaction }, headers);
+      };
+      const buyShip = async (price: number): Promise<void> => {
+        balance -= price;
+        const transaction = { waypointSymbol: "X1-A-1", shipType: "SHIP_PROBE", price, timestamp: iso(h.time.now) };
+        await applied("/my/ships", { agent: agent("MINE", balance), ship: ship("NEW-1"), transaction });
+      };
+      const chart = async (price: number): Promise<void> => {
+        balance += price;
+        await applied("/my/ships/S-1/chart", { agent: agent("MINE", balance), transaction: { waypointSymbol: "X1-A-1", shipSymbol: "S-1", totalPrice: price, timestamp: iso(h.time.now) } });
+      };
+      /** The contract of the fixture pays 100 on accepting and 1,000 on fulfilling. */
+      const contracted = async (verb: "accept" | "fulfill", id: string, headers?: Record<string, string>): Promise<void> => {
+        balance += verb === "accept" ? 100 : 1000;
+        await applied(`/my/contracts/${id}/${verb}`, { agent: agent("MINE", balance), contract: contract(id, { accepted: true, fulfilled: verb === "fulfill" }) }, headers);
+      };
+
+      /** A visitor's read: no header. */
+      const read = async (path: string): Promise<Json> => {
+        const res = await request(h.app).get(`${API}/earnings${path}`);
+        expect([path, res.status]).toEqual([path, 200]);
+        return res.body as Json;
+      };
+      type Money = Record<string, number>;
+      interface Bucket {
+        start: string;
+        end: string;
+        covered: boolean;
+        money: Money | null;
+      }
+      const fleet = async (hours?: number): Promise<{ countsSince: string | null; labelledSince: string | null; total: Bucket; buckets: Bucket[] }> =>
+        (await read(hours === undefined ? "" : `?hours=${String(hours)}`)) as never;
+      const earned = (o: Money = {}): Money => ({ income: 0, costs: 0, net: 0, investment: 0, ...o });
+      const split = (o: Money = {}): Money => ({ ...earned(), byHandNet: 0, unattributedNet: 0, ...o });
+
+      describe("the fleet", () => {
+        it("is net: sales minus purchases and fuel; a ship and a mount are investments, a chart reward is income", async () => {
+          await act("sell", 1000);
+          await act("purchase", 600);
+          await act("refuel", 50);
+          expect((await fleet(1)).total.money).toEqual({ ...split({ income: 1000, costs: -650, net: 350, unattributedNet: 350 }), unexplained: 0 });
+          await buyShip(2000);
+          await act("purchase", 70, undefined, "S-1", "MOUNT_SURVEYOR_I");
+          await chart(30);
+          expect((await fleet(1)).total.money).toEqual({ ...split({ income: 1030, costs: -650, net: 380, investment: -2070, unattributedNet: 380 }), unexplained: 0 });
+        });
+
+        it("gives `hours` one-hour buckets, newest first, the newest ending now", async () => {
+          await act("sell", 100);
+          h.time.now += HOUR;
+          await act("sell", 200);
+          const answer = await fleet(30);
+          expect(answer.buckets).toHaveLength(30);
+          const [newest, before] = answer.buckets;
+          expect([newest?.money?.net, before?.money?.net]).toEqual([200, 100]);
+          expect([newest?.end, newest?.start, before?.end]).toEqual([answer.total.end, stamp(Date.parse(answer.total.end) - HOUR), newest?.start]);
+          expect([answer.total.start, answer.total.money?.net]).toEqual([stamp(Date.parse(answer.total.end) - 30 * HOUR), 300]);
+          expect((await fleet()).buckets).toHaveLength(24);
+          expect((await fleet(168)).buckets).toHaveLength(168);
+        });
+
+        it("says what it covered: nothing without a ledger, null where nothing was counted, 0 where it was and nothing moved", async () => {
+          const none = await fleet(2);
+          expect([none.countsSince, none.labelledSince, none.total.covered, none.total.money, none.buckets.map((b) => b.money)]).toEqual([null, null, false, null, [null, null]]);
+          await act("sell", 100);
+          const young = await fleet(3);
+          expect(young.countsSince).toBe(stamp((await h.entries())[0]?.receivedAt ?? 0));
+          // Partly before the ledger: with entries their sum, without nothing.
+          expect([young.total.covered, young.total.money?.net]).toEqual([false, 100]);
+          expect(young.buckets.map((b) => [b.covered, b.money?.net ?? null])).toEqual([[false, 100], [false, null], [false, null]]);
+          h.time.now += 2 * HOUR + 60_000;
+          const old = await fleet(2);
+          expect([old.total.covered, old.total.money]).toEqual([true, { ...split(), unexplained: 0 }]);
+          expect((await fleet(4)).buckets.map((b) => [b.covered, b.money?.net ?? null])).toEqual([[true, 0], [true, 0], [false, 100], [false, null]]);
+        });
+
+        it("sums differences, also a late answer's opposite one in another bucket: total, buckets and entries agree", async () => {
+          await act("sell", 100);
+          await act("purchase", 40);
+          await buyShip(500);
+          h.time.now += HOUR;
+          // The read counts a sale whose answer comes 20 s later.
+          await reconcile(balance + 200);
+          const readAt = h.time.now;
+          h.time.now = readAt + 20_000;
+          await act("sell", 200);
+          h.time.now = readAt + HOUR + 10_000;
+          const answer = await fleet(4);
+          expect(answer.buckets.map((b) => b.money && [b.money.net, b.money.investment, b.money.unexplained])).toEqual([[200, 0, -200], [0, 0, 200], [60, -500, 0], null]);
+          expect(answer.total.money).toEqual({ ...split({ income: 300, costs: -40, net: 260, investment: -500, unattributedNet: 260 }), unexplained: 0 });
+          expect((await h.entries()).reduce((sum, e) => sum + e.amount, 0n)).toBe(-240n);
+        });
+      });
+
+      describe("by hand", () => {
+        it("is told only from the first labelled entry on, and stays so after a reset", async () => {
+          await act("sell", 100);
+          expect(await fleet(1)).toMatchObject({ labelledSince: null, total: { money: { byHandNet: 0, unattributedNet: 100 } } });
+          await act("sell", 20, AUTO);
+          await act("sell", 3);
+          const labelled = stamp((await h.entries())[1]?.receivedAt ?? 0);
+          expect(await fleet(1)).toMatchObject({ labelledSince: labelled, total: { money: { net: 123, byHandNet: 3, unattributedNet: 100 } } });
+          h.universe.date = "2026-12-06T00:00:00.000Z";
+          await reconcile(balance);
+          h.universe.date = "2026-12-13T00:00:00.000Z";
+          balance = 175_000;
+          await reconcile(balance);
+          // The old ledger ended and there is no new one: nothing is covered and nothing old is read.
+          const ended = await fleet(1);
+          expect([ended.countsSince, ended.total.money, ended.labelledSince]).toEqual([null, null, labelled]);
+          for (const path of ["/ships", "/kinds"]) expect(await read(path)).toMatchObject({ countsSince: null, covered: false });
+          expect(await read("/contracts")).toMatchObject({ countsSince: null, contracts: [] });
+          expect(await read("/cycle?cycle=m-1")).toMatchObject({ countsSince: null, money: null });
+          await act("sell", 7);
+          expect((await fleet(1)).total.money).toMatchObject({ net: 7, byHandNet: 7, unattributedNet: 0 });
+          expect(await read("/cycle?cycle=m-1")).toMatchObject({ money: null });
+        });
+      });
+
+      describe("per ship and per kind", () => {
+        const mixed = async (): Promise<void> => {
+          await act("sell", 10);
+          await contracted("accept", "C-1", contractWork("C-1"));
+          await act("sell", 500, AUTO, "S-2");
+          await act("purchase", 40, contractWork("C-1"));
+          await act("refuel", 5, undefined, "S-2");
+          await buyShip(300);
+          await reconcile(balance + 9);
+        };
+
+        it("add up to the fleet", async () => {
+          await mixed();
+          expect(await read("/ships")).toMatchObject({
+            ships: [
+              { shipSymbol: "NEW-1", money: split({ investment: -300 }) },
+              { shipSymbol: "S-1", money: split({ income: 10, costs: -40, net: -30, unattributedNet: 10 }) },
+              { shipSymbol: "S-2", money: split({ income: 500, costs: -5, net: 495, byHandNet: -5 }) },
+            ],
+            noShip: split({ income: 100, net: 100 }),
+          });
+          expect(await read("/kinds")).toMatchObject({
+            kinds: [
+              { kind: "contract", money: earned({ income: 100, costs: -40, net: 60 }) },
+              { kind: "mining", money: earned({ income: 500, net: 500 }) },
+            ],
+            byHand: earned({ costs: -5, net: -5, investment: -300 }),
+            unattributed: earned({ income: 10, net: 10 }),
+          });
+          expect((await fleet(6)).total.money).toMatchObject({ net: 565, investment: -300, unexplained: 9 });
+        });
+
+        it("not covered: a member with entries beside one without, and a ship that is not listed is unknown", async () => {
+          await act("sell", 10);
+          expect(await read("/ships")).toMatchObject({ covered: false, ships: [{ shipSymbol: "S-1", money: split({ income: 10, net: 10, unattributedNet: 10 }) }], noShip: null });
+          expect(await read("/kinds")).toMatchObject({ covered: false, kinds: [], byHand: null, unattributed: earned({ income: 10, net: 10 }) });
+          h.time.now += 7 * HOUR;
+          expect(await read("/ships")).toMatchObject({ covered: true, ships: [], noShip: split() });
+          expect(await read("/kinds")).toMatchObject({ covered: true, kinds: [], byHand: earned(), unattributed: earned() });
+        });
+
+        it("takes the window the caller names, 6 hours if none", async () => {
+          await act("sell", 10);
+          h.time.now += 7 * HOUR;
+          await act("sell", 1);
+          const net = async (query: string): Promise<number | undefined> => ((await read(`/ships${query}`)).ships as { money: Money }[])[0]?.money.net;
+          expect([await net(""), await net("?hours="), await net("?hours=8")]).toEqual([1, 1, 11]);
+        });
+
+        it("keeps kinds that differ only in case apart", async () => {
+          await act("sell", 1, { "X-Work-Kind": "Run-a", "X-Work-Cycle": "1" });
+          await act("sell", 2, { "X-Work-Kind": "run-A", "X-Work-Cycle": "1" });
+          expect(((await read("/kinds")).kinds as { kind: string; money: Money }[]).map((k) => [k.kind, k.money.net])).toEqual([["Run-a", 1], ["run-A", 2]]);
+        });
+      });
+
+      describe("per contract", () => {
+        const contracts = async (): Promise<unknown> => (await read("/contracts")).contracts;
+        /** Work on C-1 as the autopilot does it: what it buys, sells and burns is labelled with the contract. */
+        const work = async (): Promise<void> => {
+          await act("purchase", 300, contractWork("C-1"));
+          await act("refuel", 20, contractWork("C-1"));
+          await act("sell", 50, contractWork("C-1"));
+        };
+        const row = (o: Record<string, unknown>) => ({ contractId: "C-1", accepted: 100, fulfilled: 1000, sales: 0, spent: 0, net: 1100, ...o });
+
+        it("the autopilot's, fulfilled: what it paid, what was spent and the difference", async () => {
+          await contracted("accept", "C-1", contractWork("C-1"));
+          await work();
+          await contracted("fulfill", "C-1", contractWork("C-1"));
+          await act("purchase", 999);
+          expect(await contracts()).toEqual([row({ sales: 50, spent: -320, net: 830 })]);
+        });
+
+        it("the autopilot's, running: what was spent, and no difference yet", async () => {
+          await contracted("accept", "C-1", contractWork("C-1"));
+          await work();
+          expect(await contracts()).toEqual([row({ fulfilled: null, sales: 50, spent: -320, net: null })]);
+        });
+
+        it("one worked by hand: neither spent nor difference, also once labels are in use", async () => {
+          await act("sell", 1, AUTO);
+          await contracted("accept", "C-1");
+          await act("purchase", 300);
+          await contracted("fulfill", "C-1");
+          expect(await contracts()).toEqual([row({ spent: null, net: null })]);
+        });
+
+        it("accepted by the autopilot, fulfilled by hand: unknown", async () => {
+          await contracted("accept", "C-1", contractWork("C-1"));
+          await work();
+          await contracted("fulfill", "C-1");
+          expect(await contracts()).toEqual([row({ sales: 50, spent: null, net: null })]);
+        });
+
+        it("fulfilled by the autopilot without its accept in the ledger: unknown", async () => {
+          await work();
+          await contracted("fulfill", "C-1", contractWork("C-1"));
+          expect(await contracts()).toEqual([row({ accepted: null, sales: 50, spent: null, net: null })]);
+        });
+
+        it("a lost fulfil answer shows no loss", async () => {
+          await contracted("accept", "C-1", contractWork("C-1"));
+          await work();
+          await reconcile(balance + 1000);
+          expect(await contracts()).toEqual([row({ fulfilled: null, sales: 50, spent: -320, net: null })]);
+        });
+
+        it("a labelled accept received just before `labelledSince` counts", async () => {
+          await act("sell", 1, AUTO);
+          const first = stamp((await h.entries())[0]?.receivedAt ?? 0);
+          h.time.now += 1000;
+          balance += 100;
+          const data = { agent: agent("MINE", balance), contract: contract("C-1", { accepted: true }) };
+          expect((await h.apply("/my/contracts/C-1/accept", data, { headers: contractWork("C-1"), receivedAt: first })).status).toBe(204);
+          expect(await contracts()).toEqual([row({ fulfilled: null, spent: 0, net: null })]);
+        });
+      });
+
+      describe("per cycle", () => {
+        it("what one cycle earned and spent, and when", async () => {
+          await act("sell", 500, AUTO);
+          await act("refuel", 30, AUTO);
+          h.time.now += 200 * HOUR;
+          await act("purchase", 10, AUTO);
+          await act("sell", 9999, { "X-Work-Kind": "mining", "X-Work-Cycle": "M-1" });
+          const [first, , last] = await h.entries();
+          expect(await read("/cycle?cycle=m-1")).toEqual({
+            countsSince: stamp(first?.receivedAt ?? 0),
+            cycle: "m-1",
+            money: earned({ income: 500, costs: -40, net: 460 }),
+            firstEntryAt: stamp(first?.receivedAt ?? 0),
+            lastEntryAt: stamp(last?.receivedAt ?? 0),
+          });
+        });
+
+        it.each(["nothing", "m-1%20", "%20m-1"])("%s is unknown: null, not 0", async (cycle) => {
+          await act("sell", 500, AUTO);
+          expect(await read(`/cycle?cycle=${cycle}`)).toMatchObject({ cycle: decodeURIComponent(cycle), money: null, firstEntryAt: null, lastEntryAt: null });
+        });
+      });
+
+      it("sums beyond 2^53 stay exact", async () => {
+        // Three sales of 4503599627370497 from 0: no sum of them is a double.
+        for (const [i, credits] of ["4503599627370497", "9007199254740994", "13510798882111491"].entries()) {
+          const data = `{"method":"POST","path":"/my/ships/S-1/sell","receivedAt":"${iso(h.time.now + i)}","data":{"agent":{"symbol":"MINE","headquarters":"X1-A-1","credits":${credits}},"transaction":{"shipSymbol":"S-1","totalPrice":4503599627370497,"timestamp":"${iso(h.time.now + i)}"}}}`;
+          expect((await h.post("/copy/apply", data)).status).toBe(204);
+        }
+        h.time.now += 10;
+        for (const path of ["", "/ships", "/kinds"]) expect((await request(h.app).get(`${API}/earnings${path}`)).text).toContain('"net":13510798882111491');
+      });
+
+      const bad = ["?hours=0", "?hours=169", "?hours=1.5", "?hours=x", "/ships?hours=-1", "/kinds?hours=1e2", "/cycle", "/cycle?cycle=", `/cycle?cycle=${"c".repeat(65)}`, "/cycle?cycle=%C3%A4", "/cycle?cycle=a%09b"];
+      it.each(bad)("%s is a 400", async (path) => {
+        expect((await request(h.app).get(`${API}/earnings${path}`)).status).toBe(400);
+      });
+
+      it("reads change nothing, and ask neither the game nor auth-service", async () => {
+        await act("sell", 100, AUTO);
+        const before = [await h.store.ledgers(), await h.entries(), h.game.requests.length];
+        h.centre.asked.length = 0;
+        for (const path of ["", "/ships", "/kinds", "/contracts", "/cycle?cycle=m-1"]) await read(path);
+        expect([await h.store.ledgers(), await h.entries(), h.game.requests.length]).toEqual(before);
+        expect(h.centre.asked).toEqual([]);
+      });
+
+      it("holds only so many reads: the next one is told at once to come back, and reads answer again", async () => {
+        const release = h.hold();
+        const reads = Array.from({ length: MAX_WAITING_READS + 2 }, () => request(h.app).get(`${API}/earnings`).then((r) => r));
+        // While one is held, only a refused read can answer.
+        const refused = await Promise.race(reads);
+        expect([refused.status, refused.headers["retry-after"]]).toEqual([503, "1"]);
+        release();
+        expect((await Promise.all(reads)).map((r) => r.status).sort()).toEqual([...Array<number>(MAX_WAITING_READS + 1).fill(200), 503]);
+        await read("");
+      });
+
+      it("does not run a waiting read whose caller has left", async () => {
+        const release = h.hold();
+        const held = read("");
+        while (h.begun.reads === 0) await new Promise(setImmediate);
+        const server = h.app.listen(0);
+        try {
+          const arrived = new Promise<http.ServerResponse>((resolve) => server.on("request", (_req, res: http.ServerResponse) => { resolve(res); }));
+          const client = http.get(`http://127.0.0.1:${String((server.address() as AddressInfo).port)}${API}/earnings`);
+          client.on("error", () => undefined);
+          const res = await arrived;
+          const closed = new Promise((resolve) => res.once("close", resolve));
+          client.destroy();
+          await closed;
+          release();
+          await held;
+          await read("");
+          expect(h.begun.reads).toBe(2);
+        } finally {
+          server.close();
+        }
+      });
+
+      it("one read at a time: a second one waits, a trade does not", async () => {
+        const release = h.hold();
+        const done: string[] = [];
+        const reads = ["", "/ships"].map(async (path) => {
+          await read(path);
+          done.push(path);
+        });
+        await act("sell", 100);
+        expect(await h.entries()).toHaveLength(1);
+        expect(done).toEqual([]);
+        release();
+        await Promise.all(reads);
+        expect(done).toEqual(["", "/ships"]);
       });
     });
 

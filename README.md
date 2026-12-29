@@ -7,7 +7,7 @@ of its own**: the caller sends a Clerk session or machine token, auth-service ve
 service relays it verbatim to st-gateway, and st-gateway injects the agent's SpaceTraders token.
 That single fact explains most of the design —
 including why the two history endpoints need no session at all (they never touch SpaceTraders).
-Every read is public (the stored copy and the two history reads come from our MySQL); the live read routes that asked the game
+Every read is public (the stored copy, the earnings and the two history reads come from our MySQL); the live read routes that asked the game
 for a signed-in session were retired in meta#306. Writes need `fleet:control`.
 
 What the service *does* keep is history. Ship purchases, cargo purchases and cargo sells are
@@ -234,6 +234,9 @@ they are not part of the resource API's compatibility surface.
 | POST | `/contracts/{contractId}/deliveries` | write | Internal; called by fleet-service after a successful deliver-contract, forwarding its caller's session (meta#71) |
 | GET | `/contracts/{contractId}/deliveries` | public | Oldest first |
 | GET | `/transactions` | public | Newest first; `shipSymbol`, `type`, `limit` filters |
+| GET | `/earnings?hours=` | public | The fleet over time: one-hour buckets, newest first, and their total (meta#475) |
+| GET | `/earnings/ships?hours=`, `/earnings/kinds?hours=` | public | Per ship and per kind of work over a window |
+| GET | `/earnings/contracts`, `/earnings/cycle?cycle=` | public | Per contract, and what one cycle label earned and spent |
 | GET | `/copy` | public | How the stored copy stands: `{ lastReconciledAt, reconciling, startedAt, latestDifferenceId }` |
 | GET | `/copy/agent`, `/copy/ships`, `/copy/ships/{shipSymbol}`, `/copy/contracts` | public | The stored copy (`Agent`, `Ship`, `Contract`), never a call to the game; 503 + `Retry-After: 10` before the first reconcile |
 | GET | `/copy/differences?after=<id>` | public | What reconciles found different, id ascending, at most 100 |
@@ -355,7 +358,7 @@ before it makes no entry and is logged: where it and the opener both have the ga
 was received before `counts_since`, or at most 30 s after it while leaving the opening balance and not following from the
 ledger's current one. A transaction that cannot be read costs the entry only, never the copy's update. Nothing is
 backfilled from `transactions`, and no entry is ever changed or deleted. The same answer twice makes one entry. A failed
-ledger write is logged and fails neither the action nor the copy. There is no read route yet.
+ledger write is logged and fails neither the action nor the copy. The `/earnings` routes read it (below).
 
 **Work label.** A caller may say what an action was for, in the headers `X-Work-Kind` and `X-Work-Cycle` (both or neither)
 and optionally `X-Work-Contract`: on `/ships/purchase`, `/ships/{s}/purchase`, `/ships/{s}/sell`, `/contracts/{id}/accept`,
@@ -372,6 +375,15 @@ not count them. Nothing is rewritten.
 **A game reset.** A reconcile also reads the universe's `resetDate` from auth-service (`GET /auth/v1/status`, derived from
 `AUTH_INTROSPECTION_URL` when that ends in `/introspect`; 2 s, no retry). A later date ends every ledger dated earlier, adds no
 difference for the jump in credits, and the next movement opens a new ledger. An unreadable date changes nothing and refuses nothing.
+
+**Earnings** (meta#475). The `/earnings` routes answer from the current ledger only, and cost no request to SpaceTraders.
+Earnings are net: class **work**; investments are reported beside them. A window is **covered** when the ledger counted from
+its start; money without an entry in a window that is not covered is `null`, not 0, and `countsSince` says since when it
+counts. Unlabelled money is `byHand` from the first labelled entry on (`labelledSince`) and **unattributed** before it.
+**Unexplained** is the sum of the difference entries, in the fleet read only. `hours` is 1 to 168 (default 24 for the fleet,
+6 for ships and kinds; an empty `hours=` takes the default); anything else is a `400`. A contract's `spent` and `net` are `null` unless its accept is in the
+ledger and labelled, and its fulfil, if there is one, labelled too. The reads run one at a time, so they cannot take the
+connections the trades need; at most 20 wait, and one more is a `503` with `Retry-After`.
 
 A rollback needs nothing for the ledger: the previous image ignores its tables. What it handled meanwhile shows up as one
 difference.
@@ -395,6 +407,9 @@ ever needed to differ between environments.
 | introspection timeout | 1s | clerk-client | One call to auth-service, body read included. Fixed by the fixture's contract |
 | reset date timeout / answer | 2s / 64 KiB | `src/authStatus.ts` | A reconcile's one read of auth-service's status |
 | answer window | 30s | `src/ledger/window.ts` | How long after a read a late answer is still held against it |
+| earnings window | 168 h | `src/ledger/earnings.ts` | Most `hours` an earnings read takes (one universe) |
+| hour windows per statement | 24 | `src/ledger/earnings.ts` | The fleet read's one statement text, sent as often as `hours` needs |
+| earnings reads waiting | 20 | `src/ledger/earnings.ts` | Behind the one under way; one more is a `503` with `Retry-After: 1` |
 | introspection answer | 64 KiB | clerk-client | auth-service's answer; anything larger is a `503` |
 | default / max `limit` | 100 / 1000 | `src/controllers/history.controller.ts` | `GET /transactions` page size and ceiling |
 | `headersTimeout` / `requestTimeout` | 10s / 30s | `src/server.ts` | Slow inbound clients |
@@ -417,7 +432,7 @@ up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
 | `copy_ship`, `copy_contract` | `apply`, reconcile | `GET /copy/ships`, `/copy/contracts` (one row per ship or contract: `doc` is the object as written by `stringifyJson`, `position` the game's order) |
 | `copy_agent`, `copy_state` | `apply`, reconcile | `/copy/agent`, `GET /copy` (one row each) |
 | `copy_difference` | reconcile | `GET /copy/differences` |
-| `ledger`, `ledger_entry` | every applied answer that moved credits; a reconcile writes `difference` rows and the `checked_*`, `reset_date` and `ended_at` columns | no route yet (one ledger per agent and headquarters, one row per movement; kept forever) |
+| `ledger`, `ledger_entry` | every applied answer that moved credits; a reconcile writes `difference` rows and the `checked_*`, `reset_date` and `ended_at` columns | the `/earnings` routes (one ledger per agent and headquarters, one row per movement; kept forever) |
 
 Money columns are `BIGINT`. A late-game agent's credit balance passes `INT`'s ceiling of
 2,147,483,647, at which point MySQL in strict mode rejects the insert and in non-strict mode

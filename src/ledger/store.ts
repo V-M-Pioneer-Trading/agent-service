@@ -68,7 +68,45 @@ export interface EntryRow {
   readonly labelContract: string | null;
 }
 
+/** Entries received from `from` and before `to`. */
+export interface TimeRange {
+  readonly from: number;
+  readonly to: number;
+}
+
+/** What `sums` groups by beside type, class and who; `contract` leaves out entries without one. */
+export type SumKey = "none" | "ship" | "kind" | "contract";
+/** `labelled`: it carries a work label. Else `byHand` when received once labels were in use, `unattributed` before. */
+export type Who = "labelled" | "byHand" | "unattributed";
+
+export interface SumQuery {
+  readonly ledgerId: bigint;
+  readonly by: SumKey;
+  /** One group of sums per window, told apart by its index; null is the whole ledger. */
+  readonly windows: readonly (TimeRange | null)[];
+  /** When the first labelled entry was received; null: there is none. */
+  readonly labelledSince: number | null;
+  /** Only the entries of this cycle label. */
+  readonly cycle?: string | undefined;
+}
+
+export interface SumRow {
+  readonly window: number;
+  readonly key: string | null;
+  readonly type: EntryType;
+  readonly class: EntryClass;
+  readonly who: Who;
+  readonly amount: bigint;
+  /** When the first and the last of them were received. */
+  readonly firstAt: number;
+  readonly lastAt: number;
+}
+
 export interface LedgerStore {
+  /** The sums of one ledger's entries, one row per window, key, type, class and who that has any. */
+  sums(query: SumQuery): Promise<SumRow[]>;
+  /** When the labelled entry added first, in any ledger, was received; null while there is none. */
+  firstLabelledAt(): Promise<number | null>;
   /** Every ledger, oldest first. */
   ledgers(): Promise<LedgerRow[]>;
   /** The ledgers of an agent with these headquarters, oldest first. */
@@ -93,6 +131,8 @@ export interface LedgerStore {
 const LEDGER_COLUMNS = "id, agent_symbol, headquarters, reset_date, counts_since, opening_credits, accounted_credits, checked_sent_at, checked_received_at, checked_credits, ended_at, opener_game_time";
 const ENTRY_COLUMNS =
   "ledger_id, movement_key, type, class, amount, credits_after, occurred_at, received_at, ship_symbol, waypoint_symbol, subject, units, contract_id, label_kind, label_cycle, label_contract";
+
+const KEY_COLUMNS: Readonly<Record<SumKey, string>> = { none: "NULL", ship: "ship_symbol", kind: "label_kind", contract: "contract_id" };
 
 const textOrNull = (v: unknown): string | null => (v === null ? null : asText(v));
 const big = (v: unknown): bigint => BigInt(asText(v));
@@ -139,6 +179,41 @@ export class SqlLedgerStore implements LedgerStore {
 
   constructor(sql: Sql) {
     this.sql = sql;
+  }
+
+  /** One statement, a branch per window. Its text does not depend on the values, so there are few to prepare. */
+  async sums({ ledgerId, by, windows, labelledSince, cycle }: SumQuery): Promise<SumRow[]> {
+    const params: SqlValue[] = [];
+    const branches = windows.map((range, i) => {
+      params.push(labelledSince === null ? null : toDatetime(labelledSince), ledgerId.toString());
+      let where = "ledger_id = ?";
+      if (range !== null) {
+        where += " AND received_at >= ? AND received_at < ?";
+        params.push(toDatetime(range.from), toDatetime(range.to));
+      }
+      if (by === "contract") where += " AND contract_id IS NOT NULL";
+      if (cycle !== undefined) {
+        where += " AND label_cycle = ?";
+        params.push(cycle);
+      }
+      // `w` and `k`, as `window` and `key` are reserved words. Grouped by alias: a repeated CASE with a parameter is refused.
+      return `SELECT ${String(i)} AS w, ${KEY_COLUMNS[by]} AS k, type, class, CASE WHEN label_kind IS NOT NULL THEN 'labelled' WHEN received_at >= ? THEN 'byHand' ELSE 'unattributed' END AS who, SUM(amount), MIN(received_at), MAX(received_at) FROM ledger_entry WHERE ${where} GROUP BY w, k, type, class, who`;
+    });
+    return (await this.sql.execute(branches.join(" UNION ALL "), params)).map((r) => ({
+      window: Number(r[0]),
+      key: textOrNull(r[1]),
+      type: asText(r[2]) as EntryType,
+      class: asText(r[3]) as EntryClass,
+      who: asText(r[4]) as Who,
+      amount: big(r[5]),
+      firstAt: fromDatetime(r[6]),
+      lastAt: fromDatetime(r[7]),
+    }));
+  }
+
+  async firstLabelledAt(): Promise<number | null> {
+    const found = await this.sql.execute("SELECT received_at FROM ledger_entry WHERE label_kind IS NOT NULL ORDER BY id ASC LIMIT 1");
+    return found[0] === undefined ? null : fromDatetime(found[0][0]);
   }
 
   async ledgers(): Promise<LedgerRow[]> {

@@ -871,6 +871,417 @@
         "type": "object",
         "additionalProperties": false
       },
+      "FleetMoney": {
+        "properties": {
+          "income": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "costs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "0 or less"
+          },
+          "net": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "investment": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "byHandNet": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unattributedNet": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unexplained": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "income",
+          "costs",
+          "net",
+          "investment",
+          "byHandNet",
+          "unattributedNet",
+          "unexplained"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "EarningsBucket": {
+        "properties": {
+          "start": {
+            "type": "string",
+            "description": "RFC 3339, UTC"
+          },
+          "end": {
+            "type": "string",
+            "description": "RFC 3339, UTC; not part of the window"
+          },
+          "covered": {
+            "type": "boolean"
+          },
+          "money": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FleetMoney"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "covered",
+          "money"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "FleetEarnings": {
+        "properties": {
+          "countsSince": {
+            "type": "string",
+            "nullable": true
+          },
+          "labelledSince": {
+            "type": "string",
+            "nullable": true
+          },
+          "total": {
+            "$ref": "#/components/schemas/EarningsBucket"
+          },
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/EarningsBucket"
+            },
+            "type": "array",
+            "description": "Newest first"
+          }
+        },
+        "required": [
+          "countsSince",
+          "labelledSince",
+          "total",
+          "buckets"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "Split": {
+        "description": "Earnings, with the part of `net` that carries no label.",
+        "properties": {
+          "income": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "costs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "0 or less"
+          },
+          "net": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "investment": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "byHandNet": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unattributedNet": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "income",
+          "costs",
+          "net",
+          "investment",
+          "byHandNet",
+          "unattributedNet"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ShipMoney": {
+        "properties": {
+          "shipSymbol": {
+            "type": "string"
+          },
+          "money": {
+            "$ref": "#/components/schemas/Split"
+          }
+        },
+        "required": [
+          "shipSymbol",
+          "money"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ShipsEarnings": {
+        "properties": {
+          "countsSince": {
+            "type": "string",
+            "nullable": true
+          },
+          "labelledSince": {
+            "type": "string",
+            "nullable": true
+          },
+          "start": {
+            "type": "string"
+          },
+          "end": {
+            "type": "string"
+          },
+          "covered": {
+            "type": "boolean"
+          },
+          "ships": {
+            "items": {
+              "$ref": "#/components/schemas/ShipMoney"
+            },
+            "type": "array"
+          },
+          "noShip": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Split"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "required": [
+          "countsSince",
+          "labelledSince",
+          "start",
+          "end",
+          "covered",
+          "ships",
+          "noShip"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "Earned": {
+        "description": "Earnings from the money ledger (meta#475).",
+        "properties": {
+          "income": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "costs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "0 or less"
+          },
+          "net": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "investment": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "income",
+          "costs",
+          "net",
+          "investment"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "KindMoney": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "money": {
+            "$ref": "#/components/schemas/Earned"
+          }
+        },
+        "required": [
+          "kind",
+          "money"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "KindsEarnings": {
+        "properties": {
+          "countsSince": {
+            "type": "string",
+            "nullable": true
+          },
+          "labelledSince": {
+            "type": "string",
+            "nullable": true
+          },
+          "start": {
+            "type": "string"
+          },
+          "end": {
+            "type": "string"
+          },
+          "covered": {
+            "type": "boolean"
+          },
+          "kinds": {
+            "items": {
+              "$ref": "#/components/schemas/KindMoney"
+            },
+            "type": "array"
+          },
+          "byHand": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Earned"
+              }
+            ],
+            "nullable": true
+          },
+          "unattributed": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Earned"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "required": [
+          "countsSince",
+          "labelledSince",
+          "start",
+          "end",
+          "covered",
+          "kinds",
+          "byHand",
+          "unattributed"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ContractMoney": {
+        "properties": {
+          "contractId": {
+            "type": "string"
+          },
+          "accepted": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "fulfilled": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "sales": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "spent": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "description": "0 or less"
+          },
+          "net": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          }
+        },
+        "required": [
+          "contractId",
+          "accepted",
+          "fulfilled",
+          "sales",
+          "spent",
+          "net"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ContractsEarnings": {
+        "properties": {
+          "countsSince": {
+            "type": "string",
+            "nullable": true
+          },
+          "labelledSince": {
+            "type": "string",
+            "nullable": true
+          },
+          "contracts": {
+            "items": {
+              "$ref": "#/components/schemas/ContractMoney"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "countsSince",
+          "labelledSince",
+          "contracts"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "CycleEarnings": {
+        "properties": {
+          "countsSince": {
+            "type": "string",
+            "nullable": true
+          },
+          "cycle": {
+            "type": "string"
+          },
+          "money": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Earned"
+              }
+            ],
+            "nullable": true
+          },
+          "firstEntryAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "lastEntryAt": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "countsSince",
+          "cycle",
+          "money",
+          "firstEntryAt",
+          "lastEntryAt"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
       "CopyStatus": {
         "description": "How the copy stands.",
         "properties": {
@@ -1832,6 +2243,304 @@
         ],
         "security": [],
         "parameters": []
+      }
+    },
+    "/api/agent/v1/earnings": {
+      "get": {
+        "operationId": "GetEarnings",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetEarnings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "hours is not a whole number from 1 to 168",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "no verified session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth-service could not be asked, or too many earnings reads are waiting: then Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "The fleet over time: `hours` one-hour buckets, newest first, the newest ending now, and their total.",
+        "tags": [
+          "earnings"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "description": "1 to 168 (default 24)",
+            "in": "query",
+            "name": "hours",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/api/agent/v1/earnings/ships": {
+      "get": {
+        "operationId": "GetShipEarnings",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShipsEarnings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "hours is not a whole number from 1 to 168",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "no verified session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth-service could not be asked, or too many earnings reads are waiting: then Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "Per ship over a window: every ship with an entry in it. A ship that is not listed earned 0 when the window is `covered`, else it\nis unknown. `noShip` is what belongs to no ship (contract payments).",
+        "tags": [
+          "earnings"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "description": "1 to 168 (default 6)",
+            "in": "query",
+            "name": "hours",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/api/agent/v1/earnings/kinds": {
+      "get": {
+        "operationId": "GetKindEarnings",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KindsEarnings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "hours is not a whole number from 1 to 168",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "no verified session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth-service could not be asked, or too many earnings reads are waiting: then Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "Per kind of work over a window, the kinds as the labels name them; `byHand` and `unattributed` are beside them.",
+        "tags": [
+          "earnings"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "description": "1 to 168 (default 6)",
+            "in": "query",
+            "name": "hours",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/api/agent/v1/earnings/contracts": {
+      "get": {
+        "operationId": "GetContractEarnings",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractsEarnings"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "no verified session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth-service could not be asked, or too many earnings reads are waiting: then Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "Every contract with an entry: what accepting and fulfilling paid (null: no such entry), its labelled sales, and `spent` (0 or\nless; labelled cargo purchases and fuel). `spent` is null unless the accept is in the ledger and labelled, and the fulfil, if\nthere is one, labelled too: a contract worked by hand has spending tied to no contract. `net` is null unless `accepted`,\n`fulfilled` and `spent` are all there.",
+        "tags": [
+          "earnings"
+        ],
+        "security": [],
+        "parameters": []
+      }
+    },
+    "/api/agent/v1/earnings/cycle": {
+      "get": {
+        "operationId": "GetCycleEarnings",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CycleEarnings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "cycle is missing, or not 1 to 64 printable ASCII characters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "no verified session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth-service could not be asked, or too many earnings reads are waiting: then Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "What one cycle label earned and spent. An unknown cycle has `money` and both times null.",
+        "tags": [
+          "earnings"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "description": "The `X-Work-Cycle` label: 1 to 64 printable ASCII characters",
+            "in": "query",
+            "name": "cycle",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/agent/v1/copy": {
