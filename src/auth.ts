@@ -39,6 +39,12 @@ export const routePolicy: Policy = {
   "GET /api/agent/v1/copy/differences": "none",
   "POST /api/agent/v1/copy/reconcile": SCOPE_FLEET_CONTROL,
   "POST /api/agent/v1/copy/apply": SCOPE_FLEET_CONTROL,
+  // What the money ledger says was earned (meta#475): public like the copy's reads, from our own MySQL.
+  "GET /api/agent/v1/earnings": "none",
+  "GET /api/agent/v1/earnings/ships": "none",
+  "GET /api/agent/v1/earnings/kinds": "none",
+  "GET /api/agent/v1/earnings/contracts": "none",
+  "GET /api/agent/v1/earnings/cycle": "none",
   // The reads served entirely from this service's own MySQL history: a visitor with no header is
   // served; a presented token is still verified, and a bad one is a 401, never a visitor.
   "GET /api/agent/v1/contracts/:contractId/deliveries": "none",

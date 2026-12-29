@@ -7,11 +7,12 @@ import {
 } from "@v-m-pioneer-trading/clerk-client";
 import http from "node:http";
 import express, { type ErrorRequestHandler, type Request, type Response } from "express";
-import { COPY_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL } from "./controllers/support";
+import { COPY_LOCAL, EARNINGS_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL } from "./controllers/support";
 import { Copy } from "./copy";
 import { SqlCopyStore } from "./copy/store";
 import { HistoryStore } from "./db/history";
 import { Ledger } from "./ledger";
+import { Earnings } from "./ledger/earnings";
 import { SqlLedgerStore } from "./ledger/store";
 import { setUpDatabase } from "./db/setup";
 import { CallerGone, GatewayClient } from "./gateway/client";
@@ -103,6 +104,8 @@ export interface AppDeps {
   readonly history: HistoryStore;
   /** The stored copy of the game (meta#297). */
   readonly copy: Copy;
+  /** What the money ledger says was earned (meta#475). */
+  readonly earnings: Earnings;
   /** Where the autopilot gate gets its verdict (handControl.ts); automation-service on its default address if not given. */
   readonly verdictSource?: VerdictSource;
   /** Where a failed best-effort write is logged; the console's error stream if not given. */
@@ -136,6 +139,7 @@ export function createApp(deps: AppDeps) {
   app.locals[GATEWAY_LOCAL] = deps.gateway;
   app.locals[HISTORY_LOCAL] = deps.history;
   app.locals[COPY_LOCAL] = deps.copy;
+  app.locals[EARNINGS_LOCAL] = deps.earnings;
   app.locals[HAND_CONTROL_LOCAL] = deps.verdictSource ?? createFetchVerdict(DEFAULT_AUTOMATION_URL);
   app.locals[ERROR_LOG_LOCAL] = deps.errorLog ?? ((line: string) => { console.error(line); });
   app.disable("x-powered-by");
@@ -225,11 +229,14 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   let app: ReturnType<typeof createApp>;
   try {
     const gateway = new GatewayClient(config.gatewayProxyUrl);
+    const ledgerStore = new SqlLedgerStore(sql);
+    const copy = new Copy({ store: new SqlCopyStore(sql), ledger: new Ledger(ledgerStore, (line) => { console.error(line); }), universe: createUniverseSource(statusUrlFrom(config.introspection.url)), gateway });
     app = createApp({
       corsAllowedOrigin: config.corsAllowedOrigin,
       auth: createExpressAuth(config.introspection),
       gateway,
-      copy: new Copy({ store: new SqlCopyStore(sql), ledger: new Ledger(new SqlLedgerStore(sql), (line) => { console.error(line); }), universe: createUniverseSource(statusUrlFrom(config.introspection.url)), gateway }),
+      copy,
+      earnings: new Earnings({ store: ledgerStore, agent: () => copy.read.owner() }),
       verdictSource: createFetchVerdict(config.automationServiceUrl),
       history: new HistoryStore(sql),
       log: (line) => { console.log(line); },

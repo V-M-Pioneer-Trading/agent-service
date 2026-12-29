@@ -422,3 +422,110 @@ export type ModelsMatchTheDecoder = [
   Assert<Same<Wire<StoredTransaction>, Wire<Transaction>>>,
   Assert<Same<StoredTransactionType, TransactionType>>,
 ];
+
+/** Earnings from the money ledger (meta#475). */
+export interface Earned {
+  /** @isLong */
+  income: number;
+  /**
+   * 0 or less
+   * @isLong
+   */
+  costs: number;
+  /** @isLong */
+  net: number;
+  /** @isLong */
+  investment: number;
+}
+
+/** Earnings, with the part of `net` that carries no label. */
+export interface Split extends Earned {
+  /** @isLong */
+  byHandNet: number;
+  /** @isLong */
+  unattributedNet: number;
+}
+
+export interface FleetMoney extends Split {
+  /** @isLong */
+  unexplained: number;
+}
+
+export interface EarningsBucket {
+  /** RFC 3339, UTC */
+  start: string;
+  /** RFC 3339, UTC; not part of the window */
+  end: string;
+  covered: boolean;
+  money: FleetMoney | null;
+}
+
+export interface FleetEarnings {
+  countsSince: string | null;
+  labelledSince: string | null;
+  total: EarningsBucket;
+  /** Newest first */
+  buckets: EarningsBucket[];
+}
+
+export interface ShipMoney {
+  shipSymbol: string;
+  money: Split;
+}
+
+export interface ShipsEarnings {
+  countsSince: string | null;
+  labelledSince: string | null;
+  start: string;
+  end: string;
+  covered: boolean;
+  ships: ShipMoney[];
+  noShip: Split | null;
+}
+
+export interface KindMoney {
+  kind: string;
+  money: Earned;
+}
+
+export interface KindsEarnings {
+  countsSince: string | null;
+  labelledSince: string | null;
+  start: string;
+  end: string;
+  covered: boolean;
+  kinds: KindMoney[];
+  byHand: Earned | null;
+  unattributed: Earned | null;
+}
+
+export interface ContractMoney {
+  contractId: string;
+  /** @isLong */
+  accepted: number | null;
+  /** @isLong */
+  fulfilled: number | null;
+  /** @isLong */
+  sales: number;
+  /**
+   * 0 or less
+   * @isLong
+   */
+  spent: number | null;
+  /** @isLong */
+  net: number | null;
+}
+
+export interface ContractsEarnings {
+  countsSince: string | null;
+  labelledSince: string | null;
+  contracts: ContractMoney[];
+}
+
+export interface CycleEarnings {
+  countsSince: string | null;
+  cycle: string;
+  money: Earned | null;
+  firstEntryAt: string | null;
+  lastEntryAt: string | null;
+}
