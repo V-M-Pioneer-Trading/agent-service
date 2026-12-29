@@ -6,7 +6,7 @@
  * text or bigint) and leave as the JSON answers' own shapes.
  */
 
-import type { Sql, SqlValue } from "./sql";
+import { asText, type Sql, type SqlValue } from "./sql";
 import { fromSqlTime } from "./time";
 
 /** The credit-moving events this service records; the `?type=` filter is validated against the same list. */
@@ -111,7 +111,6 @@ export const INSERT_TRANSACTION_SQL = `
 	`;
 
 const asInt = (v: unknown): bigint => BigInt(v as string | number | bigint);
-const asText = (v: unknown): string => (typeof v === "string" ? v : Buffer.isBuffer(v) ? v.toString("utf8") : String(v));
 const orNull = (v: bigint | null): string | null => (v === null ? null : v.toString());
 
 export class HistoryStore {

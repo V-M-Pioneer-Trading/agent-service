@@ -41,9 +41,6 @@ export class MemoryLedgerStore implements LedgerStore {
   async entries(ledgerId: bigint): Promise<EntryRow[]> {
     return this.state.entries.filter((e) => e.ledgerId === ledgerId);
   }
-  async first(ledgerId: bigint): Promise<EntryRow | null> {
-    return this.state.entries.find((e) => e.ledgerId === ledgerId) ?? null;
-  }
   async has(ledgerId: bigint, movementKey: string): Promise<boolean> {
     return this.state.entries.some((e) => e.ledgerId === ledgerId && e.movementKey === movementKey);
   }

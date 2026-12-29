@@ -6,13 +6,15 @@
  * action has happened in the game, and a movement the ledger could not write shows up when the ledger is next compared with the
  * game. The caller serialises its calls (the copy's mutex): the ledger has one writer and no lock of its own.
  *
- * A ledger is opened by the first movement it sees, with the balance before it as its opening balance.
+ * A ledger is opened by the first movement it sees, with the balance before it as its opening balance. An answer that happened
+ * before that one is inside the balance and makes no entry.
  */
 
 import { createHash } from "node:crypto";
 import { instantOfTime, isZeroTime } from "../db/time";
 import type { UnencodableTime } from "../gateway/json";
-import type { EntryRow, LedgerRow, LedgerStore } from "./store";
+import type { EntryClass, LedgerRow, LedgerStore } from "./store";
+import { ANSWER_WINDOW_MS } from "./window";
 
 export type MovementType = "sale" | "cargo_purchase" | "contract_accept" | "contract_fulfil" | "ship" | "fuel" | "repair" | "scrap" | "mount" | "module" | "chart";
 
@@ -54,7 +56,7 @@ const INCOME: ReadonlySet<MovementType> = new Set(["sale", "contract_accept", "c
 const INVESTMENT: ReadonlySet<MovementType> = new Set(["ship", "repair", "scrap", "mount", "module"]);
 
 /** A mount or module bought or sold as cargo is an investment like its installation. */
-function classOf(type: MovementType, subject: string): "work" | "investment" {
+function classOf(type: MovementType, subject: string): EntryClass {
   const tradedPart = (type === "sale" || type === "cargo_purchase") && /^(MOUNT|MODULE)_/.test(subject);
   return INVESTMENT.has(type) || tradedPart ? "investment" : "work";
 }
@@ -75,13 +77,14 @@ function movementKey(m: Recorded, amount: bigint): string {
 
 /**
  * Whether a movement happened before the one that opened the ledger, and so is inside its opening balance. The game's times
- * decide when both have one; else it was received earlier, or it left the opening balance.
+ * decide when both have one. Else it was received before the ledger counts, or it is an answer that was under way at the
+ * opening: received within the window, left the opening balance, and does not start where the ledger stands.
  */
-function isBeforeOpening(ledger: LedgerRow, opener: EntryRow, m: Recorded): boolean {
+function isBeforeOpening(ledger: LedgerRow, m: Recorded, amount: bigint): boolean {
   const gameTime = millisOf(m.gameTime);
-  // An entry without a game time has the time it was received in both.
-  if (gameTime !== null && opener.occurredAt !== opener.receivedAt) return gameTime < opener.occurredAt;
-  return m.receivedAt < opener.receivedAt || m.agent.credits === ledger.openingCredits;
+  if (gameTime !== null && ledger.openerGameTime !== null) return gameTime < ledger.openerGameTime;
+  if (m.receivedAt < ledger.countsSince) return true;
+  return m.receivedAt - ledger.countsSince <= ANSWER_WINDOW_MS && m.agent.credits === ledger.openingCredits && m.agent.credits - amount !== ledger.accountedCredits;
 }
 
 const orNull = (text: string): string | null => (text === "" ? null : text);
@@ -107,8 +110,8 @@ export class Ledger {
   private async write(m: Recorded): Promise<void> {
     if (m.price === 0n) return;
     const { symbol, headquarters, credits } = m.agent;
-    if (symbol === "") {
-      this.log(`ledger: no entry for a ${m.type}: the answer names no agent`);
+    if (symbol === "" || headquarters === "") {
+      this.log(`ledger: no entry for a ${m.type}: the answer names no agent or no headquarters`);
       return;
     }
     const amount = INCOME.has(m.type) ? m.price : -m.price;
@@ -116,11 +119,13 @@ export class Ledger {
     await this.store.transaction(async (tx) => {
       let ledger = await tx.newest(symbol, headquarters);
       if (ledger === null) {
-        ledger = await tx.open({ agentSymbol: symbol, headquarters, countsSince: m.receivedAt, openingCredits: credits - amount });
+        ledger = await tx.open({ agentSymbol: symbol, headquarters, countsSince: m.receivedAt, openingCredits: credits - amount, openerGameTime: millisOf(m.gameTime) });
       } else {
         if (await tx.has(ledger.id, key)) return;
-        const opener = await tx.first(ledger.id);
-        if (opener !== null && isBeforeOpening(ledger, opener, m)) return;
+        if (isBeforeOpening(ledger, m, amount)) {
+          this.log(`ledger: no entry for a ${m.type}: it happened before the ledger opened`);
+          return;
+        }
       }
       await tx.add(
         {

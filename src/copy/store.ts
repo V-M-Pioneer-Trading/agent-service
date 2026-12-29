@@ -7,7 +7,7 @@
  * decoder, never as a MySQL JSON value. Times are milliseconds since the epoch in the interface and DATETIME(3) in the table.
  */
 
-import type { Sql, SqlRow, SqlValue } from "../db/sql";
+import { asText, type Sql, type SqlRow, type SqlValue } from "../db/sql";
 import { fromDatetime, instantOfDate, toDatetime, toRfc3339 } from "../db/time";
 
 export type Kind = "ship" | "contract";
@@ -73,7 +73,6 @@ export interface CopyStore {
 
 const TABLES = { ship: { table: "copy_ship", key: "symbol" }, contract: { table: "copy_contract", key: "id" } } as const;
 
-const asText = (v: unknown): string => (typeof v === "string" ? v : Buffer.isBuffer(v) ? v.toString("utf8") : String(v));
 const rowOf = (r: SqlRow): Row => ({ key: asText(r[0]), position: Number(r[1]), doc: asText(r[2]), answeredAt: fromDatetime(r[3]) });
 
 export class SqlCopyStore implements CopyStore {

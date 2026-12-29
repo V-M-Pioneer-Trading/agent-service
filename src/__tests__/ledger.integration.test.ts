@@ -30,6 +30,26 @@ if (host === undefined) {
     }
   });
 
+  it("labels and contract ids that differ only in case stay apart", async () => {
+    const sql = new MysqlSql(config);
+    try {
+      await migrate(sql, () => undefined);
+      await sql.execute("TRUNCATE TABLE ledger_entry");
+      for (const [key, value] of [["a", "Run-a"], ["b", "run-A"]] as const) {
+        await sql.execute(
+          `INSERT INTO ledger_entry (ledger_id, movement_key, type, class, amount, credits_after, occurred_at, received_at, contract_id, label_kind, label_cycle, label_contract)
+			VALUES (1, ?, 'sale', 'work', 1, 1, '2026-12-13', '2026-12-13', ?, ?, ?, ?)`,
+          [key, value, value, value, value],
+        );
+      }
+      for (const column of ["contract_id", "label_kind", "label_cycle", "label_contract"]) {
+        expect([column, (await sql.execute(`SELECT ${column} FROM ledger_entry GROUP BY ${column}`)).length]).toEqual([column, 2]);
+      }
+    } finally {
+      await sql.close();
+    }
+  });
+
   ledgerScenarios("MySQL", async () => {
     const sql = new MysqlSql(config);
     await migrate(sql, () => undefined);

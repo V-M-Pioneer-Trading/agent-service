@@ -9,7 +9,7 @@ import { Copy } from "../copy";
 import { HistoryStore } from "../db/history";
 import { GatewayClient } from "../gateway/client";
 import { Ledger } from "../ledger";
-import type { EntryRow, LedgerStore } from "../ledger/store";
+import type { EntryType, EntryRow, LedgerStore } from "../ledger/store";
 import { createTestApp, stubCentre } from "./createTestApp";
 import { agent, contract, FakeGame, iso, ship, T0, type Json } from "./fakeGame";
 import { FakeSql } from "./fakeSql";
@@ -173,7 +173,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
       ])("contract %s, with no label: its id, no ship, the time it was received", async (action, type, credits, amount) => {
         answers(`/my/contracts/C-1/${action}`, { agent: agent("MINE", credits), contract: contract("C-1", { accepted: true }) });
         expect((await h.post(`/contracts/C-1/${action}`)).status).toBe(200);
-        expect(await told()).toEqual([entry({ type, amount, creditsAfter: BigInt(credits), shipSymbol: null, waypointSymbol: null, contractId: "C-1" })]);
+        expect(await told()).toEqual([entry({ type: type as EntryType, amount, creditsAfter: BigInt(credits), shipSymbol: null, waypointSymbol: null, contractId: "C-1" })]);
         const [only] = await h.entries();
         expect(only?.occurredAt).toBe(only?.receivedAt);
       });
@@ -198,7 +198,13 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
       it("an answer that names no agent makes no entry and is logged", async () => {
         expect((await h.apply("/my/ships/S-1/sell", { cargo: { capacity: 40, units: 1, inventory: [] }, transaction: trade() })).status).toBe(204);
         expect(await h.store.ledgers()).toEqual([]);
-        expect(h.log).toContain("ledger: no entry for a sale: the answer names no agent");
+        expect(h.log).toContain("ledger: no entry for a sale: the answer names no agent or no headquarters");
+      });
+
+      it("an agent with no headquarters makes no entry and is logged", async () => {
+        await h.apply("/my/ships/S-1/sell", { ...sale(), agent: { ...agent("MINE", 1100), headquarters: "" } });
+        expect(await h.store.ledgers()).toEqual([]);
+        expect(h.log).toContain("ledger: no entry for a sale: the answer names no agent or no headquarters");
       });
     });
 
@@ -274,6 +280,42 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
         expect(await books()).toEqual([[1100n, 100n, 1200n]]);
       });
 
+      const DAY = 24 * 3600 * 1000;
+      /** The balance came back to the opening one, or left it: the movements are real, a day later as much as seconds later. */
+      describe.each([["a day later", DAY], ["within 30 s", 1000]])("%s, a movement that leaves the opening balance", (_when, wait) => {
+        it("counts: a contract accepted after a purchase", async () => {
+          await h.apply("/my/ships/S-1/purchase", sale(900, { type: "PURCHASE" }));
+          h.time.now += wait;
+          await h.apply("/my/contracts/C-1/accept", accepted(1000));
+          expect(await books()).toEqual([[1000n, 0n, 1000n]]);
+          expect(await h.entries()).toHaveLength(2);
+        });
+
+        it("counts: a purchase after an accept and a sale, with no game time at the opening", async () => {
+          await h.apply("/my/contracts/C-1/accept", accepted(1100));
+          await h.apply("/my/ships/S-1/sell", sale(1150, { totalPrice: 50 }));
+          h.time.now += wait;
+          await h.apply("/my/ships/S-1/purchase", sale(1000, { type: "PURCHASE", totalPrice: 150, timestamp: later(wait) }));
+          expect(await books()).toEqual([[1000n, 0n, 1000n]]);
+          expect(await h.entries()).toHaveLength(3);
+        });
+      });
+
+      it("an opener whose game time is the time it was received still has a game time", async () => {
+        const received = iso(T0 + 500);
+        h.time.now = T0 + 1000;
+        await h.apply("/my/ships/S-1/purchase", sale(900, { type: "PURCHASE", timestamp: received }), { receivedAt: received });
+        await h.apply("/my/ships/S-1/sell", sale(1000, { timestamp: iso(T0 + 600) }), { receivedAt: iso(T0 + 700) });
+        expect(await books()).toEqual([[1000n, 0n, 1000n]]);
+        expect(await h.entries()).toHaveLength(2);
+      });
+
+      it("a dropped answer is logged", async () => {
+        await h.apply("/my/ships/S-1/sell", sale(1200));
+        await h.apply("/my/contracts/C-1/accept", accepted(1100), { receivedAt: iso(T0 - 1000) });
+        expect(h.log).toContain("ledger: no entry for a contract_accept: it happened before the ledger opened");
+      });
+
       it("concurrent answers: one ledger, and the books hold", async () => {
         const sends = [1, 2, 3, 4, 5].map((n) => h.apply("/my/ships/S-1/sell", sale(1000 + n * 100, { timestamp: later(n) })).then((r) => r.status));
         expect(await Promise.all(sends)).toEqual([204, 204, 204, 204, 204]);
@@ -296,6 +338,33 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
         const data = '{"method":"POST","path":"/my/ships/S-1/sell","receivedAt":"2026-12-13T12:00:00Z","data":{"agent":{"symbol":"MINE","headquarters":"X1-A-1","credits":9007199254740995},"transaction":{"shipSymbol":"S-1","totalPrice":2,"timestamp":"2026-12-13T12:00:00Z"}}}';
         expect((await h.post("/copy/apply", data)).status).toBe(204);
         expect(await books()).toEqual([[9007199254740993n, 2n, 9007199254740995n]]);
+      });
+    });
+
+    describe("a member only the ledger reads that cannot be read", () => {
+      const bad: [string, Json][] = [["units as text", { units: "4" }], ["a fraction of a price", { totalPrice: 10.5 }], ["a number as the good", { tradeSymbol: 5 }], ["an empty time", { timestamp: "" }]];
+      const fuel = { current: 100, capacity: 100 };
+      const loaded = async (): Promise<void> => {
+        h.game.ships = [ship("S-1", { fuel: 40 })];
+        expect((await h.post("/copy/reconcile")).status).toBe(200);
+      };
+
+      it.each(bad)("a refuel with %s: 204, the copy updated, no entry, one log line", async (_name, o) => {
+        await loaded();
+        const res = await h.apply("/my/ships/S-1/refuel", { agent: agent("MINE", 900), fuel, transaction: trade(o) });
+        expect(res.status).toBe(204);
+        expect((((await h.get("/copy/ships/S-1")).body as Json).fuel as Json).current).toBe(100);
+        expect(((await h.get("/copy/agent")).body as Json).credits).toBe(900);
+        expect(await h.store.ledgers()).toEqual([]);
+        expect(h.log).toEqual(["copy: no ledger entry for POST /my/ships/S-1/refuel: its transaction cannot be read"]);
+      });
+
+      it("a ship purchase: the ship joins the copy, no entry", async () => {
+        await loaded();
+        const transaction = { waypointSymbol: "X1-A-1", shipType: "SHIP_PROBE", price: 10.5, timestamp: AT };
+        expect((await h.apply("/my/ships", { agent: agent("MINE", 400), ship: ship("NEW-1"), transaction })).status).toBe(204);
+        expect((await h.get("/copy/ships/NEW-1")).status).toBe(200);
+        expect(await h.store.ledgers()).toEqual([]);
       });
     });
 

@@ -89,7 +89,11 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   row in `ACTIONS` (`copy/apply.ts`, `Parts.movement`), so there is one path table; `Ledger.record` decides sign, class, ledger,
   opening and identity, and never rejects. `apply` calls it under the copy's mutex, in its own transaction before the copy's
   write: an entry is written also when the copy is not loaded or drops the answer as old, and neither write can cost the other.
-  A ledger is one agent symbol plus headquarters, opened by its first movement (opening = credits after - amount).
+  A ledger is one agent symbol plus headquarters (an answer without both makes no entry), opened by its first movement
+  (opening = credits after - amount). Whether a later answer happened before that one: by the two game times, `opener_game_time`
+  being the opener's; where one is missing, by `counts_since` and, within `ANSWER_WINDOW_MS` of it, the balances. Each drop is
+  logged. The members only the ledger reads are decoded apart (`Action.money`): one that cannot be read leaves no entry, and
+  the copy is updated all the same.
   `accounted_credits` is opening plus the sum of the entries, set in the entry's transaction. The `checked_*`, `reset_date` and
   `ended_at` columns are not written yet. The work label (`http/label.ts`, headers `X-Work-Kind`, `X-Work-Cycle`,
   `X-Work-Contract`) is read by the handlers before the hand-control gate and the game call, and never goes to st-gateway.

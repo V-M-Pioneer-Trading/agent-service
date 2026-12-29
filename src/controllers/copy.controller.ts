@@ -1,9 +1,9 @@
 import { Body, Controller, Get, Header, Path, Post, Query, Request, Response, Route, Tags } from "@tsoa/runtime";
 import type { Request as ExpressRequest, Response as ExpressResponse } from "express";
-import { struct } from "../gateway/decode";
+import { struct, type Schema } from "../gateway/decode";
 import { applyEnvelopeSchema } from "../gateway/schema";
 import { findAction } from "../copy/apply";
-import { decodeRead, readBody } from "../http/body";
+import { decodeRead, readBody, type BodyRead } from "../http/body";
 import { TextAnswer } from "../http/json";
 import { readLabel } from "../http/label";
 import { instantOfTime } from "../db/time";
@@ -12,6 +12,16 @@ import { atoi, Query as GoQuery, rawQueryOf } from "../http/query";
 import { utf8 } from "../persistence";
 import type { Agent, Contract, CopyApplyRequest, CopyDifference, CopyReconciled, CopyStatus, Ship } from "./models";
 import { answer, callerOf, copyOf } from "./support";
+
+/** The ledger's members of the answer (meta#474), or null: they never cost the copy its update. */
+function readMoney(read: BodyRead, schema: Schema): unknown {
+  try {
+    return decodeRead(read, struct({ data: schema })).data;
+  } catch (err) {
+    if (err instanceof TextAnswer) return null;
+    throw err;
+  }
+}
 
 /**
  * The stored copy of the game (meta#297): ships, contracts and the agent kept on our side, current from what our actions
@@ -90,7 +100,8 @@ export class CopyController extends Controller {
     if (found === null) await copyOf(req).apply({ method: envelope.method, path: envelope.path, data: null, body: null, receivedAt });
     else {
       const parts = decodeRead(read, struct({ data: found.action.data, ...(found.action.body === undefined ? {} : { body: found.action.body }) }));
-      await copyOf(req).apply({ method: envelope.method, path: envelope.path, data: parts.data, body: "body" in parts ? parts.body : null, receivedAt, label });
+      const money = found.action.money === undefined ? undefined : readMoney(read, found.action.money);
+      await copyOf(req).apply({ method: envelope.method, path: envelope.path, data: parts.data, body: "body" in parts ? parts.body : null, money, receivedAt, label });
     }
     (req.res as ExpressResponse).status(204).end();
   }

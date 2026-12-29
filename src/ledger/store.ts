@@ -6,8 +6,13 @@
  * Times are milliseconds since the epoch in the interface and DATETIME(3) in the tables; money and units are bigint, BIGINT.
  */
 
-import type { Sql, SqlRow, SqlValue } from "../db/sql";
+import { asText, type Sql, type SqlRow, type SqlValue } from "../db/sql";
 import { fromDatetime, toDatetime } from "../db/time";
+import type { MovementType } from ".";
+
+/** A movement's type, or the difference a compare with the game found. */
+export type EntryType = MovementType | "difference";
+export type EntryClass = "work" | "investment" | "difference";
 
 /** One ledger: what one agent of one universe was paid and paid. */
 export interface LedgerRow {
@@ -19,6 +24,8 @@ export interface LedgerRow {
   /** The ledger never claims to count from before this. */
   readonly countsSince: number;
   readonly openingCredits: bigint;
+  /** The game's time of the movement that opened the ledger; null when it had none. */
+  readonly openerGameTime: number | null;
   /** The opening balance plus every entry's amount. */
   readonly accountedCredits: bigint;
   /** The last read of the game the ledger was compared with. */
@@ -29,14 +36,14 @@ export interface LedgerRow {
   readonly endedAt: number | null;
 }
 
-export type NewLedger = Pick<LedgerRow, "agentSymbol" | "headquarters" | "countsSince" | "openingCredits">;
+export type NewLedger = Pick<LedgerRow, "agentSymbol" | "headquarters" | "countsSince" | "openingCredits" | "openerGameTime">;
 
 export interface EntryRow {
   readonly ledgerId: bigint;
   /** The identity of the movement, so that the same answer counts once. */
   readonly movementKey: string;
-  readonly type: string;
-  readonly class: string;
+  readonly type: EntryType;
+  readonly class: EntryClass;
   /** Signed: what the credits changed by. */
   readonly amount: bigint;
   readonly creditsAfter: bigint;
@@ -62,8 +69,6 @@ export interface LedgerStore {
   open(ledger: NewLedger): Promise<LedgerRow>;
   /** A ledger's entries, in the order they were added. */
   entries(ledgerId: bigint): Promise<EntryRow[]>;
-  /** The entry that opened the ledger. */
-  first(ledgerId: bigint): Promise<EntryRow | null>;
   has(ledgerId: bigint, movementKey: string): Promise<boolean>;
   /** Adds the entry and sets its ledger's accounted credits; call it inside `transaction`. */
   add(entry: EntryRow, accountedCredits: bigint): Promise<void>;
@@ -71,11 +76,10 @@ export interface LedgerStore {
   transaction<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T>;
 }
 
-const LEDGER_COLUMNS = "id, agent_symbol, headquarters, reset_date, counts_since, opening_credits, accounted_credits, checked_sent_at, checked_received_at, checked_credits, ended_at";
+const LEDGER_COLUMNS = "id, agent_symbol, headquarters, reset_date, counts_since, opening_credits, accounted_credits, checked_sent_at, checked_received_at, checked_credits, ended_at, opener_game_time";
 const ENTRY_COLUMNS =
   "ledger_id, movement_key, type, class, amount, credits_after, occurred_at, received_at, ship_symbol, waypoint_symbol, subject, units, contract_id, label_kind, label_cycle, label_contract";
 
-const asText = (v: unknown): string => (typeof v === "string" ? v : Buffer.isBuffer(v) ? v.toString("utf8") : String(v));
 const textOrNull = (v: unknown): string | null => (v === null ? null : asText(v));
 const big = (v: unknown): bigint => BigInt(asText(v));
 const bigOrNull = (v: unknown): bigint | null => (v === null ? null : big(v));
@@ -94,13 +98,14 @@ const ledgerOf = (r: SqlRow): LedgerRow => ({
   checkedReceivedAt: timeOrNull(r[8]),
   checkedCredits: bigOrNull(r[9]),
   endedAt: timeOrNull(r[10]),
+  openerGameTime: timeOrNull(r[11]),
 });
 
 const entryOf = (r: SqlRow): EntryRow => ({
   ledgerId: big(r[0]),
   movementKey: asText(r[1]),
-  type: asText(r[2]),
-  class: asText(r[3]),
+  type: asText(r[2]) as EntryType,
+  class: asText(r[3]) as EntryClass,
   amount: big(r[4]),
   creditsAfter: big(r[5]),
   occurredAt: fromDatetime(r[6]),
@@ -133,12 +138,13 @@ export class SqlLedgerStore implements LedgerStore {
 
   async open(ledger: NewLedger): Promise<LedgerRow> {
     const opening = ledger.openingCredits.toString();
-    await this.sql.execute("INSERT INTO ledger (agent_symbol, headquarters, counts_since, opening_credits, accounted_credits) VALUES (?, ?, ?, ?, ?)", [
+    await this.sql.execute("INSERT INTO ledger (agent_symbol, headquarters, counts_since, opening_credits, accounted_credits, opener_game_time) VALUES (?, ?, ?, ?, ?, ?)", [
       ledger.agentSymbol,
       ledger.headquarters,
       toDatetime(ledger.countsSince),
       opening,
       opening,
+      ledger.openerGameTime === null ? null : toDatetime(ledger.openerGameTime),
     ]);
     const opened = await this.newest(ledger.agentSymbol, ledger.headquarters);
     if (opened === null) throw new Error("the ledger just opened is not there");
@@ -147,11 +153,6 @@ export class SqlLedgerStore implements LedgerStore {
 
   async entries(ledgerId: bigint): Promise<EntryRow[]> {
     return (await this.sql.execute(`SELECT ${ENTRY_COLUMNS} FROM ledger_entry WHERE ledger_id = ? ORDER BY id ASC`, [ledgerId.toString()])).map(entryOf);
-  }
-
-  async first(ledgerId: bigint): Promise<EntryRow | null> {
-    const found = await this.sql.execute(`SELECT ${ENTRY_COLUMNS} FROM ledger_entry WHERE ledger_id = ? ORDER BY id ASC LIMIT 1`, [ledgerId.toString()]);
-    return found[0] === undefined ? null : entryOf(found[0]);
   }
 
   async has(ledgerId: bigint, movementKey: string): Promise<boolean> {

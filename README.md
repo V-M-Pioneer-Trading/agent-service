@@ -349,8 +349,11 @@ part or ship type, units), the signed amount, the credits after, and the contrac
 purchase, contract payment, fuel, chart) or **investment** (ship, mount, module, repair, scrap, and a trade of a `MOUNT_*` or
 `MODULE_*` good). An amount of 0 makes no entry.
 
-A ledger belongs to one agent symbol and headquarters. The first movement opens it: the balance before that movement is the
-opening balance, and `counts_since` is when its answer was received; an answer from before it makes no entry. Nothing is
+A ledger belongs to one agent symbol and headquarters; an answer without both makes no entry. The first movement opens it:
+the balance before that movement is the opening balance, and `counts_since` is when its answer was received. An answer from
+before it makes no entry and is logged: where it and the opener both have the game's time, the earlier time decides; else it
+was received before `counts_since`, or at most 30 s after it while leaving the opening balance and not following from the
+ledger's current one. A transaction that cannot be read costs the entry only, never the copy's update. Nothing is
 backfilled from `transactions`, and no entry is ever changed or deleted. The same answer twice makes one entry. A failed
 ledger write is logged and fails neither the action nor the copy. There is no read route yet.
 

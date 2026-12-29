@@ -90,7 +90,8 @@ export const SCHEMA: readonly string[] = [
 		checked_sent_at     DATETIME(3) NULL,
 		checked_received_at DATETIME(3) NULL,
 		checked_credits     BIGINT NULL,
-		ended_at            DATETIME(3) NULL
+		ended_at            DATETIME(3) NULL,
+		opener_game_time    DATETIME(3) NULL
 	)`,
   `CREATE TABLE IF NOT EXISTS ledger_entry (
 		id              BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -106,10 +107,10 @@ export const SCHEMA: readonly string[] = [
 		waypoint_symbol VARCHAR(64) NULL,
 		subject         VARCHAR(64) NULL,
 		units           BIGINT NULL,
-		contract_id     VARCHAR(64) NULL,
-		label_kind      VARCHAR(64) NULL,
-		label_cycle     VARCHAR(64) NULL,
-		label_contract  VARCHAR(64) NULL,
+		contract_id     VARCHAR(64) COLLATE utf8mb4_bin NULL,
+		label_kind      VARCHAR(64) COLLATE utf8mb4_bin NULL,
+		label_cycle     VARCHAR(64) COLLATE utf8mb4_bin NULL,
+		label_contract  VARCHAR(64) COLLATE utf8mb4_bin NULL,
 		UNIQUE (ledger_id, movement_key)
 	)`,
 ];

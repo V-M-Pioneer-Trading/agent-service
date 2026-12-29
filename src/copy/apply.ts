@@ -24,9 +24,11 @@ import {
   refuelPartsSchema,
   repairPartsSchema,
   shipSchema,
+  shipyardMoneySchema,
   shipyardPartsSchema,
   surveyPartsSchema,
   tradePartsSchema,
+  transactionMoneySchema,
   transferPartsSchema,
   transferRequestSchema,
   type Agent,
@@ -55,8 +57,8 @@ export interface Parts {
   contractIsNew?: boolean;
   /** The receiver of a transfer gains `units` of `trade`. */
   transfer?: { to: string; trade: string; units: bigint };
-  /** The credits the action moved, for the ledger. */
-  movement?: Movement;
+  /** The credits the action moved, for the ledger; null when the answer's members for it cannot be read. */
+  movement?: Movement | null;
 }
 
 export interface Action {
@@ -66,7 +68,9 @@ export interface Action {
   /** The answer's `data`, and (for deliver and transfer) the request body, as the parts need them. */
   readonly data: Schema;
   readonly body?: Schema;
-  readonly parts: (key: string, data: unknown, body: unknown) => Parts | null;
+  /** The members of `data` only the ledger reads, when the movement needs them. */
+  readonly money?: Schema;
+  readonly parts: (key: string, data: unknown, body: unknown, money: unknown) => Parts | null;
 }
 
 // A part counts as there when it is not the decoder's zero value for a missing member.
@@ -98,11 +102,11 @@ function shipParts(symbol: string, patch: ShipPatch, agent?: Agent, ...claimed: 
   return Object.keys(patch).length === 0 && parts.agent === undefined ? null : parts;
 }
 
-type Transaction = Decoded<typeof creditPartsSchema>["transaction"];
-
 /** Adds the movement an action's `transaction` tells of, to parts that are kept. `ship` is the path's. */
-function paid(parts: Parts | null, type: MovementType, ship: string, agent: Agent, t: Transaction): Parts | null {
+function paid(parts: Parts | null, type: MovementType, ship: string, agent: Agent, money: unknown): Parts | null {
   if (parts === null) return null;
+  if (money === null) return { ...parts, movement: null };
+  const t = (money as Decoded<typeof transactionMoneySchema>).transaction;
   const movement: Movement = { type, price: t.totalPrice, agent, shipSymbol: ship, waypointSymbol: t.waypointSymbol, subject: t.tradeSymbol, units: t.units, contractId: "", gameTime: t.timestamp };
   return { ...parts, movement };
 }
@@ -118,11 +122,14 @@ function action<D extends Schema, B extends Schema | undefined = undefined>(
   method: Action["method"],
   pattern: RegExp,
   data: D,
-  parts: (key: string, data: Decoded<D>, body: B extends Schema ? Decoded<B> : null) => Parts | null,
+  parts: (key: string, data: Decoded<D>, body: B extends Schema ? Decoded<B> : null, money: unknown) => Parts | null,
   body?: B,
 ): Action {
   return { method, pattern, data, ...(body === undefined ? {} : { body }), parts: parts as Action["parts"] };
 }
+
+/** An action whose movement is told by its answer's `transaction`. */
+const paying = (a: Action, money: Schema = transactionMoneySchema): Action => ({ ...a, money });
 
 const ship = (rest: string): RegExp => new RegExp(`^/my/ships/([^/]+)/${rest}$`);
 const contract = (rest: string): RegExp => new RegExp(`^/my/contracts/([^/]+)/${rest}$`);
@@ -131,19 +138,19 @@ export const ACTIONS: readonly Action[] = [
   // flight: nav and fuel; a jump gives nav, cooldown and agent
   action("POST", ship("navigate"), flightPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
   action("POST", ship("warp"), flightPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
-  action("POST", ship("jump"), jumpPartsSchema, (key, d) => paid(shipParts(key, shipPatch(d), d.agent, d.cooldown.shipSymbol, d.transaction.shipSymbol), "fuel", key, d.agent, d.transaction)),
+  paying(action("POST", ship("jump"), jumpPartsSchema, (key, d, _body, money) => paid(shipParts(key, shipPatch(d), d.agent, d.cooldown.shipSymbol, d.transaction.shipSymbol), "fuel", key, d.agent, money))),
   action("PATCH", ship("nav"), flightPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
   action("POST", ship("orbit"), navPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
   action("POST", ship("dock"), navPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
   // refuel: fuel, agent, cargo
-  action("POST", ship("refuel"), refuelPartsSchema, (key, d) => paid(shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol), "fuel", key, d.agent, d.transaction)),
+  paying(action("POST", ship("refuel"), refuelPartsSchema, (key, d, _body, money) => paid(shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol), "fuel", key, d.agent, money))),
   // extraction: cargo and cooldown; a survey only the cooldown
   action("POST", ship("extract"), extractionPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
   action("POST", ship("extract/survey"), extractionPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
   action("POST", ship("survey"), surveyPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
   // trade: cargo and agent
-  action("POST", ship("purchase"), tradePartsSchema, (key, d) => paid(shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol), "cargo_purchase", key, d.agent, d.transaction)),
-  action("POST", ship("sell"), tradePartsSchema, (key, d) => paid(shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol), "sale", key, d.agent, d.transaction)),
+  paying(action("POST", ship("purchase"), tradePartsSchema, (key, d, _body, money) => paid(shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol), "cargo_purchase", key, d.agent, money))),
+  paying(action("POST", ship("sell"), tradePartsSchema, (key, d, _body, money) => paid(shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol), "sale", key, d.agent, money))),
   // contracts: accept and fulfil answer the contract and the agent; deliver the contract and the cargo of the ship in the request
   action("POST", contract("accept"), contractPartsSchema, (key, d) => rewarded(contractParts(key, d.contract, d.agent), "contract_accept", key, d.agent, d.contract.terms.payment.onAccepted)),
   action("POST", contract("fulfill"), contractPartsSchema, (key, d) => rewarded(contractParts(key, d.contract, d.agent), "contract_fulfil", key, d.agent, d.contract.terms.payment.onFulfilled)),
@@ -159,19 +166,23 @@ export const ACTIONS: readonly Action[] = [
     deliveryRequestSchema,
   ),
   // shipyard: the new ship and the agent
-  action("POST", /^\/my\/ships()$/, shipyardPartsSchema, (_key, d) => {
-    if (d.ship.symbol === "") return null;
-    const parts: Parts = { ship: { symbol: d.ship.symbol, patch: {}, whole: d.ship } };
-    if (hasAgent(d.agent)) parts.agent = d.agent;
-    const t = d.transaction;
-    parts.movement = { type: "ship", price: t.price, agent: d.agent, shipSymbol: d.ship.symbol, waypointSymbol: t.waypointSymbol, subject: t.shipType, units: 0n, contractId: "", gameTime: t.timestamp };
-    return parts;
-  }),
+  paying(
+    action("POST", /^\/my\/ships()$/, shipyardPartsSchema, (_key, d, _body, money) => {
+      if (d.ship.symbol === "") return null;
+      const parts: Parts = { ship: { symbol: d.ship.symbol, patch: {}, whole: d.ship } };
+      if (hasAgent(d.agent)) parts.agent = d.agent;
+      if (money === null) return { ...parts, movement: null };
+      const t = (money as Decoded<typeof shipyardMoneySchema>).transaction;
+      parts.movement = { type: "ship", price: t.price, agent: d.agent, shipSymbol: d.ship.symbol, waypointSymbol: t.waypointSymbol, subject: t.shipType, units: 0n, contractId: "", gameTime: t.timestamp };
+      return parts;
+    }),
+    shipyardMoneySchema,
+  ),
   // outfitting: the mount or module list, cargo, agent
-  action("POST", ship("mounts/install"), mountPartsSchema, (key, d) => paid(shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol), "mount", key, d.agent, d.transaction)),
-  action("POST", ship("mounts/remove"), mountPartsSchema, (key, d) => paid(shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol), "mount", key, d.agent, d.transaction)),
-  action("POST", ship("modules/install"), modulePartsSchema, (key, d) => paid(shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol), "module", key, d.agent, d.transaction)),
-  action("POST", ship("modules/remove"), modulePartsSchema, (key, d) => paid(shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol), "module", key, d.agent, d.transaction)),
+  paying(action("POST", ship("mounts/install"), mountPartsSchema, (key, d, _body, money) => paid(shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol), "mount", key, d.agent, money))),
+  paying(action("POST", ship("mounts/remove"), mountPartsSchema, (key, d, _body, money) => paid(shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol), "mount", key, d.agent, money))),
+  paying(action("POST", ship("modules/install"), modulePartsSchema, (key, d, _body, money) => paid(shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol), "module", key, d.agent, money))),
+  paying(action("POST", ship("modules/remove"), modulePartsSchema, (key, d, _body, money) => paid(shipParts(key, shipPatch(d), d.agent, d.transaction.shipSymbol), "module", key, d.agent, money))),
   // siphon and refine: cargo and cooldown; the three scans only the cooldown (what they find goes to navigation-service, not here)
   action("POST", ship("siphon"), extractionPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
   action("POST", ship("refine"), extractionPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
@@ -179,21 +190,25 @@ export const ACTIONS: readonly Action[] = [
   action("POST", ship("scan/waypoints"), surveyPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
   action("POST", ship("scan/ships"), surveyPartsSchema, (key, d) => shipParts(key, shipPatch(d), undefined, d.cooldown.shipSymbol)),
   // chart: the credit reward only
-  action("POST", ship("chart"), creditPartsSchema, (key, d) => paid(shipParts(key, {}, d.agent, d.transaction.shipSymbol), "chart", key, d.agent, d.transaction)),
+  paying(action("POST", ship("chart"), creditPartsSchema, (key, d, _body, money) => paid(shipParts(key, {}, d.agent, d.transaction.shipSymbol), "chart", key, d.agent, money))),
   // repair: the whole ship replaces a row the copy has; scrap: the row goes. Both need a transaction that names the path's ship.
-  action("POST", ship("repair"), repairPartsSchema, (key, d) => {
-    if (d.ship.symbol !== key || d.transaction.shipSymbol !== key) return null;
-    const parts: Parts = { ship: { symbol: key, patch: {}, whole: d.ship, existingOnly: true } };
-    if (hasAgent(d.agent)) parts.agent = d.agent;
-    return paid(parts, "repair", key, d.agent, d.transaction);
-  }),
+  paying(
+    action("POST", ship("repair"), repairPartsSchema, (key, d, _body, money) => {
+      if (d.ship.symbol !== key || d.transaction.shipSymbol !== key) return null;
+      const parts: Parts = { ship: { symbol: key, patch: {}, whole: d.ship, existingOnly: true } };
+      if (hasAgent(d.agent)) parts.agent = d.agent;
+      return paid(parts, "repair", key, d.agent, money);
+    }),
+  ),
   // shortcut: a reconcile that read the ship before the scrap and settles after re-inserts it (reconcile.ts settleList); upgrade when reconcile learns of scrapped ships
-  action("POST", ship("scrap"), creditPartsSchema, (key, d) => {
-    if (key === "" || d.transaction.shipSymbol !== key) return null;
-    const parts: Parts = { gone: key };
-    if (hasAgent(d.agent)) parts.agent = d.agent;
-    return paid(parts, "scrap", key, d.agent, d.transaction);
-  }),
+  paying(
+    action("POST", ship("scrap"), creditPartsSchema, (key, d, _body, money) => {
+      if (key === "" || d.transaction.shipSymbol !== key) return null;
+      const parts: Parts = { gone: key };
+      if (hasAgent(d.agent)) parts.agent = d.agent;
+      return paid(parts, "scrap", key, d.agent, money);
+    }),
+  ),
   // jettison: the ship's cargo after; negotiate: a new contract offer, inserted and never written over a row
   action("POST", ship("jettison"), transferPartsSchema, (key, d) => shipParts(key, shipPatch(d))),
   action("POST", ship("negotiate/contract"), contractPartsSchema, (_key, d) => newContractParts(d.contract)),
@@ -248,6 +263,8 @@ export interface ApplyInput {
   readonly body: unknown;
   /** The answer's `data`, decoded like `action.data` (a bigger object does no harm: only the parts are read). */
   readonly data: unknown;
+  /** The answer's `data` as `action.money` decodes it, null when it cannot; absent: `data` carries those members itself. */
+  readonly money?: unknown;
   readonly receivedAt: Date;
   /** What the caller said the action was for; absent or null: made by hand. */
   readonly label?: Label | null;
@@ -288,7 +305,7 @@ export class Applier {
         }
         return;
       }
-      const parts = found.action.parts(found.key, input.data, input.body);
+      const parts = found.action.parts(found.key, input.data, input.body, input.money === undefined ? input.data : input.money);
       if (parts === null) {
         this.log(`copy: ignoring ${input.method} ${input.path}: the answer holds nothing to keep, or belongs to another ship or contract than its path names`);
         return;
@@ -298,7 +315,8 @@ export class Applier {
       await this.mutex.run(async () => {
         // Its own transaction, before the copy's: written also when the copy is not loaded or drops the answer as old, and
         // neither write can cost the other.
-        if (parts.movement !== undefined) await this.ledger.record({ ...parts.movement, receivedAt: at, answerStamp: input.receivedAt.getTime(), label: input.label ?? null });
+        if (parts.movement === null) this.log(`copy: no ledger entry for ${input.method} ${input.path}: its transaction cannot be read`);
+        else if (parts.movement !== undefined) await this.ledger.record({ ...parts.movement, receivedAt: at, answerStamp: input.receivedAt.getTime(), label: input.label ?? null });
         await this.store.transaction((tx) => write(tx, parts, at));
       });
     } catch (err) {
