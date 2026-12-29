@@ -1,8 +1,9 @@
-import { Body, Controller, Path, Post, Request, Response, Route, Tags } from "@tsoa/runtime";
+import { Body, Controller, Header, Path, Post, Request, Response, Route, Tags } from "@tsoa/runtime";
 import type { Request as ExpressRequest } from "express";
 import { symbolColumn, persistContract, utf8 } from "../persistence";
 import { decodeBody } from "../http/body";
 import { TextAnswer } from "../http/json";
+import { readLabel } from "../http/label";
 import { segmentFromEnd } from "../http/muxCompat";
 import { instantOfDate, toRfc3339, toSqlTime } from "../db/time";
 import { deliveryRequestSchema } from "../gateway/schema";
@@ -27,25 +28,29 @@ export class ContractsController extends Controller {
   /**
    * Calls SpaceTraders' accept-contract, then persists the resulting contract state (best effort:
    * a failed write is logged and the answer is still the gateway's).
+   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
    * @param contractId Contract ID
    */
   @Tags("contracts")
+  @Response<string>(400, "invalid or half work label")
   @Response<string>(502, "st-gateway answered with something unreadable")
   @Response<string>(504, "st-gateway did not answer")
   @Post("contracts/{contractId}/accept")
-  public async acceptContract(@Path() contractId: string, @Request() req: ExpressRequest): Promise<ContractAndAgent> {
+  public async acceptContract(@Path() contractId: string, @Request() req: ExpressRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string): Promise<ContractAndAgent> {
     return await this.contractStateChange(req, "accept", (gateway, caller, id) => gateway.acceptContract(caller, id));
   }
 
   /**
    * Calls SpaceTraders' fulfill-contract, then persists the resulting contract state.
+   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
    * @param contractId Contract ID
    */
   @Tags("contracts")
+  @Response<string>(400, "invalid or half work label")
   @Response<string>(502, "st-gateway answered with something unreadable")
   @Response<string>(504, "st-gateway did not answer")
   @Post("contracts/{contractId}/fulfill")
-  public async fulfillContract(@Path() contractId: string, @Request() req: ExpressRequest): Promise<ContractAndAgent> {
+  public async fulfillContract(@Path() contractId: string, @Request() req: ExpressRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string): Promise<ContractAndAgent> {
     return await this.contractStateChange(req, "fulfill", (gateway, caller, id) => gateway.fulfillContract(caller, id));
   }
 
@@ -57,12 +62,13 @@ export class ContractsController extends Controller {
   ): Promise<ContractAndAgent> {
     // The id is the second to last segment of the decoded path, as bytes.
     const id = segmentFromEnd(req, 1);
+    const label = readLabel(req);
     const result = await call(gatewayOf(req), callerOf(req), id);
     const receivedAt = new Date();
     await persistContract(historyOf(req), result.contract, errorLogOf(req));
     // The stored copy follows the answer (meta#297); a contract id that is not UTF-8 is not one the copy can hold.
     const name = utf8(id);
-    if (name !== null) await copyOf(req).apply({ method: "POST", path: `/my/contracts/${encodeURIComponent(name)}/${action}`, body: null, data: result, receivedAt });
+    if (name !== null) await copyOf(req).apply({ method: "POST", path: `/my/contracts/${encodeURIComponent(name)}/${action}`, body: null, data: result, receivedAt, label });
     return await answer<ContractAndAgent>(req, result);
   }
 

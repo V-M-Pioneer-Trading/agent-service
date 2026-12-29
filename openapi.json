@@ -1239,12 +1239,37 @@
             }
           }
         },
-        "description": "Calls SpaceTraders' purchase-ship, then records the transaction in the history.",
+        "description": "Calls SpaceTraders' purchase-ship, then records the transaction in the history.\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
         "tags": [
           "ships"
         ],
         "security": [],
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Work-Kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Cycle",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Contract",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": false,
           "content": {
@@ -1342,7 +1367,7 @@
             }
           }
         },
-        "description": "Calls SpaceTraders' purchase-cargo, then records the transaction in the history.",
+        "description": "Calls SpaceTraders' purchase-cargo, then records the transaction in the history.\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
         "tags": [
           "ships"
         ],
@@ -1353,6 +1378,30 @@
             "in": "path",
             "name": "shipSymbol",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Cycle",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Contract",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1455,7 +1504,7 @@
             }
           }
         },
-        "description": "Calls SpaceTraders' sell-cargo, then records the transaction in the history.",
+        "description": "Calls SpaceTraders' sell-cargo, then records the transaction in the history.\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
         "tags": [
           "ships"
         ],
@@ -1466,6 +1515,30 @@
             "in": "path",
             "name": "shipSymbol",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Cycle",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Contract",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1991,12 +2064,37 @@
             }
           }
         },
-        "description": "Keeps the copy current from one action's answer. Called by fleet-service after each action it sent. Never touches the game.\n\nThe body is read by the handler: the first JSON value, member names in any case, at most 1 MiB. A path of no action\nfamily of ours is accepted and ignored (the copy is corrected by the next reconcile).",
+        "description": "Keeps the copy current from one action's answer. Called by fleet-service after each action it sent. Never touches the game.\n\nThe body is read by the handler: the first JSON value, member names in any case, at most 1 MiB. A path of no action\nfamily of ours is accepted and ignored (the copy is corrected by the next reconcile).\n\nAn action that moved credits also makes a ledger entry (meta#474).\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
         "tags": [
           "copy"
         ],
         "security": [],
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Work-Kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Cycle",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Contract",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": false,
           "content": {
@@ -2221,6 +2319,16 @@
               }
             }
           },
+          "400": {
+            "description": "invalid or half work label",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "401": {
             "description": "no verified session",
             "content": {
@@ -2272,7 +2380,7 @@
             }
           }
         },
-        "description": "Calls SpaceTraders' accept-contract, then persists the resulting contract state (best effort:\na failed write is logged and the answer is still the gateway's).",
+        "description": "Calls SpaceTraders' accept-contract, then persists the resulting contract state (best effort:\na failed write is logged and the answer is still the gateway's).\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
         "tags": [
           "contracts"
         ],
@@ -2283,6 +2391,30 @@
             "in": "path",
             "name": "contractId",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Cycle",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Contract",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2304,6 +2436,16 @@
               }
             }
           },
+          "400": {
+            "description": "invalid or half work label",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "401": {
             "description": "no verified session",
             "content": {
@@ -2355,7 +2497,7 @@
             }
           }
         },
-        "description": "Calls SpaceTraders' fulfill-contract, then persists the resulting contract state.",
+        "description": "Calls SpaceTraders' fulfill-contract, then persists the resulting contract state.\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
         "tags": [
           "contracts"
         ],
@@ -2366,6 +2508,30 @@
             "in": "path",
             "name": "contractId",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Cycle",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Contract",
+            "required": false,
             "schema": {
               "type": "string"
             }

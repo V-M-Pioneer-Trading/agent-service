@@ -66,3 +66,9 @@ export function fromSqlTime(text: string): string {
   // eslint-disable-next-line @typescript-eslint/restrict-template-expressions -- groups 1 and 2 are not optional in the pattern, so both are defined after a match
   return `${m[1]}T${m[2]}Z`;
 }
+
+/** The parameter text for a DATETIME(3) column that holds a time kept as milliseconds since the epoch. */
+export const toDatetime = (ms: number): string => toSqlTime(instantOfDate(new Date(ms)));
+
+/** DATETIME(3) as MySQL returns it with a UTC session and `dateStrings` (`YYYY-MM-DD HH:MM:SS.mmm`), as milliseconds since the epoch. */
+export const fromDatetime = (value: unknown): number => Date.parse(`${String(value).replace(" ", "T")}Z`);

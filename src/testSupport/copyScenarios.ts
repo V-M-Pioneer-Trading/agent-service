@@ -9,9 +9,11 @@ import { Copy } from "../copy";
 import type { AgentRow, CopyStore, Difference, Kind, NewDifference, Row } from "../copy/store";
 import { HistoryStore } from "../db/history";
 import { GatewayClient } from "../gateway/client";
+import { Ledger } from "../ledger";
 import { agent, contract, FakeGame, iso, line, ship, T0, type Json } from "./fakeGame";
 import { createTestApp, stubCentre } from "./createTestApp";
 import { FakeSql } from "./fakeSql";
+import { MemoryLedgerStore } from "./memoryLedgerStore";
 
 export interface StoreHandle {
   readonly store: CopyStore;
@@ -78,7 +80,7 @@ async function harness(make: () => Promise<StoreHandle>) {
   const clock = (): number => ++time.now;
   const gateway = new GatewayClient(`${url}/proxy`);
   const log: string[] = [];
-  const copy = new Copy({ store, gateway, clock, log: (l) => void log.push(l) });
+  const copy = new Copy({ store, ledger: new Ledger(new MemoryLedgerStore(), (l) => void log.push(l)), gateway, clock, log: (l) => void log.push(l) });
   const deps = { gateway, copy, history: new HistoryStore(new FakeSql()), errorLog: () => undefined };
   const writer = createTestApp(deps, stubCentre(WRITER)).app;
   const reader = createTestApp(deps, stubCentre(READER)).app;

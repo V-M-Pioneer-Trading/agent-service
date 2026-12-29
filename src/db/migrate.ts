@@ -77,6 +77,41 @@ export const SCHEMA: readonly string[] = [
 		subject     VARCHAR(64) NOT NULL,
 		fields      TEXT NOT NULL
 	)`,
+  // The money ledger (meta#474). Additive: the previous image ignores these tables, and they are never emptied: entries are
+  // neither changed nor deleted. One ledger per agent and universe.
+  `CREATE TABLE IF NOT EXISTS ledger (
+		id                  BIGINT AUTO_INCREMENT PRIMARY KEY,
+		agent_symbol        VARCHAR(64) NOT NULL,
+		headquarters        VARCHAR(64) NOT NULL,
+		reset_date          VARCHAR(64) NULL,
+		counts_since        DATETIME(3) NOT NULL,
+		opening_credits     BIGINT NOT NULL,
+		accounted_credits   BIGINT NOT NULL,
+		checked_sent_at     DATETIME(3) NULL,
+		checked_received_at DATETIME(3) NULL,
+		checked_credits     BIGINT NULL,
+		ended_at            DATETIME(3) NULL
+	)`,
+  `CREATE TABLE IF NOT EXISTS ledger_entry (
+		id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+		ledger_id       BIGINT NOT NULL,
+		movement_key    CHAR(64) NOT NULL,
+		type            VARCHAR(64) NOT NULL,
+		class           VARCHAR(64) NOT NULL,
+		amount          BIGINT NOT NULL,
+		credits_after   BIGINT NOT NULL,
+		occurred_at     DATETIME(3) NOT NULL,
+		received_at     DATETIME(3) NOT NULL,
+		ship_symbol     VARCHAR(64) NULL,
+		waypoint_symbol VARCHAR(64) NULL,
+		subject         VARCHAR(64) NULL,
+		units           BIGINT NULL,
+		contract_id     VARCHAR(64) NULL,
+		label_kind      VARCHAR(64) NULL,
+		label_cycle     VARCHAR(64) NULL,
+		label_contract  VARCHAR(64) NULL,
+		UNIQUE (ledger_id, movement_key)
+	)`,
 ];
 
 /**
@@ -91,13 +126,14 @@ export const WIDENED_COLUMNS: readonly { readonly table: string; readonly column
 
 /**
  * The only two access patterns either history table has: newest first, optionally narrowed to one
- * ship or one contract. MySQL has no CREATE INDEX IF NOT EXISTS, so these are likewise guarded by
+ * ship or one contract; and the ledger's: one ledger's entries over a time. MySQL has no CREATE INDEX IF NOT EXISTS, so these are likewise guarded by
  * a catalogue lookup.
  */
 export const INDEXES: readonly { readonly table: string; readonly name: string; readonly columns: string }[] = [
   { table: "contract_deliveries", name: "idx_deliveries_contract", columns: "(contract_id, delivered_at)" },
   { table: "transactions", name: "idx_transactions_occurred", columns: "(occurred_at)" },
   { table: "transactions", name: "idx_transactions_ship", columns: "(ship_symbol, occurred_at)" },
+  { table: "ledger_entry", name: "idx_ledger_entry_received", columns: "(ledger_id, received_at)" },
 ];
 
 export const COLUMN_TYPE_SQL = `

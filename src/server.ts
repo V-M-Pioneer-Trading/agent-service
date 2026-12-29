@@ -11,6 +11,8 @@ import { COPY_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL } from "./con
 import { Copy } from "./copy";
 import { SqlCopyStore } from "./copy/store";
 import { HistoryStore } from "./db/history";
+import { Ledger } from "./ledger";
+import { SqlLedgerStore } from "./ledger/store";
 import { setUpDatabase } from "./db/setup";
 import { CallerGone, GatewayClient } from "./gateway/client";
 import { UnreadableAnswer, UpstreamError, writeUpstreamError } from "./gateway/errors";
@@ -226,7 +228,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
       corsAllowedOrigin: config.corsAllowedOrigin,
       auth: createExpressAuth(config.introspection),
       gateway,
-      copy: new Copy({ store: new SqlCopyStore(sql), gateway }),
+      copy: new Copy({ store: new SqlCopyStore(sql), ledger: new Ledger(new SqlLedgerStore(sql), (line) => { console.error(line); }), gateway }),
       verdictSource: createFetchVerdict(config.automationServiceUrl),
       history: new HistoryStore(sql),
       log: (line) => { console.log(line); },

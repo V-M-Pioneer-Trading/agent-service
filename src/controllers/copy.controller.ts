@@ -1,10 +1,11 @@
-import { Body, Controller, Get, Path, Post, Query, Request, Response, Route, Tags } from "@tsoa/runtime";
+import { Body, Controller, Get, Header, Path, Post, Query, Request, Response, Route, Tags } from "@tsoa/runtime";
 import type { Request as ExpressRequest, Response as ExpressResponse } from "express";
 import { struct } from "../gateway/decode";
 import { applyEnvelopeSchema } from "../gateway/schema";
 import { findAction } from "../copy/apply";
 import { decodeRead, readBody } from "../http/body";
 import { TextAnswer } from "../http/json";
+import { readLabel } from "../http/label";
 import { instantOfTime } from "../db/time";
 import { lastSegmentOf } from "../http/muxCompat";
 import { atoi, Query as GoQuery, rawQueryOf } from "../http/query";
@@ -67,25 +68,29 @@ export class CopyController extends Controller {
    *
    * The body is read by the handler: the first JSON value, member names in any case, at most 1 MiB. A path of no action
    * family of ours is accepted and ignored (the copy is corrected by the next reconcile).
+   *
+   * An action that moved credits also makes a ledger entry (meta#474).
+   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
    */
   @Tags("copy")
   @Response<string>(400, "invalid request body, or a member is missing")
   @Response<string>(403, "session lacks fleet:control")
   @Post("copy/apply")
-  public async apply(@Request() req: ExpressRequest, @Body() _action?: CopyApplyRequest): Promise<void> {
+  public async apply(@Request() req: ExpressRequest, @Body() _action?: CopyApplyRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string): Promise<void> {
     const read = await readBody(req);
     const envelope = decodeRead(read, applyEnvelopeSchema);
     if (envelope.method !== "POST" && envelope.method !== "PATCH") throw new TextAnswer(400, "method must be POST or PATCH");
     if (!envelope.path.startsWith("/my/")) throw new TextAnswer(400, "path must be a SpaceTraders path, /my/...");
     const received = instantOfTime(envelope.receivedAt);
     if (received.seconds < 0 || envelope.receivedAt.startsWith("0001-")) throw new TextAnswer(400, "receivedAt is required, RFC 3339");
+    const label = readLabel(req);
     const found = findAction(envelope.method, envelope.path);
     const receivedAt = new Date(received.seconds * 1000 + Math.floor(received.nanos / 1e6));
     // A path of no family of ours still goes to `apply`, which logs it and does nothing.
     if (found === null) await copyOf(req).apply({ method: envelope.method, path: envelope.path, data: null, body: null, receivedAt });
     else {
       const parts = decodeRead(read, struct({ data: found.action.data, ...(found.action.body === undefined ? {} : { body: found.action.body }) }));
-      await copyOf(req).apply({ method: envelope.method, path: envelope.path, data: parts.data, body: "body" in parts ? parts.body : null, receivedAt });
+      await copyOf(req).apply({ method: envelope.method, path: envelope.path, data: parts.data, body: "body" in parts ? parts.body : null, receivedAt, label });
     }
     (req.res as ExpressResponse).status(204).end();
   }

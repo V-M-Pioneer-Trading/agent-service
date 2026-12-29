@@ -8,6 +8,8 @@ import { GatewayClient } from "../gateway/client";
 import { agent, contract, FakeGame, ship } from "../testSupport/fakeGame";
 import { FakeSql } from "../testSupport/fakeSql";
 import { MemoryCopyStore } from "../testSupport/memoryCopyStore";
+import { MemoryLedgerStore } from "../testSupport/memoryLedgerStore";
+import { Ledger } from "../ledger";
 import { createTestApp, stubCentre } from "../testSupport/createTestApp";
 
 // meta#199: a signed-out visitor can look, never touch, and nothing a visitor does reaches the game (an anonymous call must cost nothing).
@@ -23,7 +25,7 @@ async function harness() {
   game.agent = agent();
   const url = await game.listen();
   const gateway = new GatewayClient(`${url}/proxy`);
-  const copy = new Copy({ store: new MemoryCopyStore(), gateway, log: () => undefined });
+  const copy = new Copy({ store: new MemoryCopyStore(), ledger: new Ledger(new MemoryLedgerStore(), () => undefined), gateway, log: () => undefined });
   const deps = { gateway, copy, history: new HistoryStore(new FakeSql()), errorLog: () => undefined };
   const appFor = (answer: Parameters<typeof stubCentre>[0]) => createTestApp(deps, stubCentre(answer));
   return { game, appFor, stop: () => game.close() };

@@ -85,6 +85,14 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   calls, and the trigger lives in automation-service. The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); no route is `session` since meta#306 retired the live reads (the tier stays in `declaring`). Differences follow spec gate item 5 (`copy/reconcile.ts`
   `shipFields`, `contractFields`); time-moved values are worked out at read (`copy/read.ts` `shipAt`). The tables are additive; before rolling
   forward after a rollback, truncate all five (README).
+* **The money ledger** (`src/ledger/`, meta#474): one entry per movement of credits. A movement is read off the answer by its
+  row in `ACTIONS` (`copy/apply.ts`, `Parts.movement`), so there is one path table; `Ledger.record` decides sign, class, ledger,
+  opening and identity, and never rejects. `apply` calls it under the copy's mutex, in its own transaction before the copy's
+  write: an entry is written also when the copy is not loaded or drops the answer as old, and neither write can cost the other.
+  A ledger is one agent symbol plus headquarters, opened by its first movement (opening = credits after - amount).
+  `accounted_credits` is opening plus the sum of the entries, set in the entry's transaction. The `checked_*`, `reset_date` and
+  `ended_at` columns are not written yet. The work label (`http/label.ts`, headers `X-Work-Kind`, `X-Work-Cycle`,
+  `X-Work-Contract`) is read by the handlers before the hand-control gate and the game call, and never goes to st-gateway.
 * **Controllers** write their answers themselves (`controllers/support.ts`): tsoa would 204 a null list and
   cannot print a bigint. `controllers/models.ts` is the spec's view of the same shapes, and a type
   assertion there fails the build if it drifts from the decoder. Path symbols are read from
@@ -141,7 +149,8 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/controllers/*.controller.ts` | The routes, tsoa-annotated; they shape requests and responses | `gateway`, `db`, `persistence` |
 | `src/controllers/support.ts`, `models.ts` | Answer writers, path-symbol helpers; the spec's view of the shapes | `http`, `gateway` |
 | `src/handControl.ts` | The autopilot gate: `requireHandControl(req, ship)`, `createFetchVerdict`, the 409/503 refusal (answered as JSON by the app error handler). Called by every route that acts on one ship, after body validation and before the gateway | `clerk-client` (`kindOf`), `http/muxCompat` |
-| `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the five `copy_*` tables), `mutex.ts` | `gateway`, `db` |
+| `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the five `copy_*` tables), `mutex.ts` | `gateway`, `db`, `ledger` |
+| `src/ledger/` | The money ledger (meta#474): `index.ts` (`Ledger`), `store.ts` (the `ledger` and `ledger_entry` tables) | `db` |
 | `src/gateway/` | The only outbound HTTP to st-gateway: `client.ts`, `decode.ts`, `schema.ts`, `json.ts`, `location.ts`, `errors.ts` | stdlib |
 | `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `history.ts` (rows), `time.ts` | `mysql2` |
 | `src/persistence.ts` | Best-effort history writes after the game confirms | `db` |
@@ -195,6 +204,8 @@ Stated so a violation is recognisable in review:
 13. **One question to auth-service per request, and no other verification path.** 1 s timeout, no retry, no
     cache. Every failure is the one `503`. A bad token is a `401` on every method, never a visitor. `kind` is the
     centre's answer, never derived from `sub`. Scopes match by exact membership only.
+14. **A ledger entry is never changed or deleted, and a ledger write never fails a request.** The ledger tables are never
+    truncated, not after a rollback either. Every answer of an action that moves credits reaches `Ledger.record`.
 
 ## Critical sequences
 
@@ -225,7 +236,8 @@ Changing any of these breaks a known consumer.
 | `POST /contracts/{id}/deliveries` request body | fleet-service | `{shipSymbol, tradeSymbol, units}`; needs `fleet:control` since meta#71 |
 | `AUTH_INTROSPECTION_URL`, `AUTH_INTROSPECTION_SECRET`, `X-Introspection-Secret` | infrastructure `agent-service/main.tf`, meta compose, auth-service | Names fixed by `meta/fixtures/introspection.json` |
 | The five auth sentences and their statuses | command-interface, automation-service's classifier | clerk-client's messages |
-| The MySQL schema | the previous (Go) image, for a rollback | See invariant 7; the `copy_*` tables are additive and inert for it |
+| The MySQL schema | the previous (Go) image, for a rollback | See invariant 7; the `copy_*` and ledger tables are additive and inert for it |
+| `X-Work-Kind`, `X-Work-Cycle`, `X-Work-Contract` | fleet-service (on `/copy/apply`), automation-service | 1-64 printable ASCII; stored byte for byte |
 | `/api/agent/v1/copy/*` routes | automation-service (check loop, anomalies, reads), fleet-service (`/copy/apply`, cooldown, cargo), command-interface | Shapes of `Agent`, `Ship`, `Contract` as the live reads; a difference's `fields` names are fixed |
 
 ## Domain and upstream facts
@@ -257,6 +269,7 @@ Changing any of these breaks a known consumer.
 | Config, DB, persistence | `config.test.ts`, `db.test.ts`, `sql.test.ts`, `persistence.test.ts` | `FakeSql` |
 | Connections | `connections.test.ts` | real sockets |
 | Real MySQL | `mysql.integration.test.ts`, `copy.integration.test.ts` | run when `TEST_MYSQL_HOST` is set (`TEST_MYSQL_PORT` too) |
+| The money ledger | `ledger.test.ts` (memory store), `ledger.integration.test.ts` (MySQL, database `<TEST_MYSQL_DATABASE>-ledger`): the same scenarios, `testSupport/ledgerScenarios.ts` | supertest, `fakeGame.ts`, entries read through the ledger store |
 | The stored copy | `copy.test.ts` (memory store), `copy.integration.test.ts` (MySQL): the same scenarios, `testSupport/copyScenarios.ts` | supertest, `testSupport/fakeGame.ts` (a counting fake st-gateway), a fake clock |
 | Tooling | `dependencies.test.ts`, `runContract.test.ts` | the dependency checker and the contract judge, pure |
 | Black box | `contract/`, via `scripts/run-contract.cjs` | the built image or process, MySQL, stubs it plays itself |
@@ -269,6 +282,9 @@ timing without a two-orders-of-magnitude margin.
 * **A new upstream call:** a method on `GatewayClient`, a schema in `gateway/schema.ts`, then a controller method.
 * **A new route:** add the tsoa controller method, an entry in `routePolicy` (a mutating route cannot be
   `none`), a case in `contract/` if it is part of the public surface, then `npm run openapi` and commit the spec.
+* **A new action that moves credits:** give its `ACTIONS` row a movement (`paid` or its like), widen its parts schema to the
+  answer members the entry needs, add the type to `MovementType` and, if it pays us or is an investment, to `INCOME` or
+  `INVESTMENT` (`ledger/index.ts`), and a case in `testSupport/ledgerScenarios.ts`.
 * **A new transaction type:** add it to the list the `?type=` filter, its error message and the spec enum derive from.
 * **A new table or column:** `CREATE TABLE IF NOT EXISTS` in `db/migrate.ts`, a guarded entry in `WIDENED_COLUMNS`
   or `INDEXES` for existing databases. Money columns are `BIGINT`; time columns are read back as UTC.
