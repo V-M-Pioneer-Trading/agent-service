@@ -3,7 +3,7 @@
  * the cargo, the agent or the contract, and `apply` writes them into the copy without a read of the game.
  *
  * One path table (`ACTIONS`) holds every action family: which path, which answer parts, and what each part changes. An answer older
- * than the row it would change is dropped (`answeredAt`), a part for a ship or contract the copy does not have is ignored unless it
+ * than the row it would change is dropped (`answeredAt`; the stored agent still takes a balance the ledger vouches for), a part for a ship or contract the copy does not have is ignored unless it
  * is the whole object (a purchased ship, an accepted contract), and nothing here ever fails the action's caller: errors are logged,
  * like the history writes (persistence.ts).
  */
@@ -11,6 +11,7 @@
 import { decode, type Decoded, type Schema } from "../gateway/decode";
 import { stringifyJson } from "../gateway/json";
 import {
+  agentSchema,
   contractPartsSchema,
   creditPartsSchema,
   deliverPartsSchema,
@@ -315,9 +316,10 @@ export class Applier {
       await this.mutex.run(async () => {
         // Its own transaction, before the copy's: written also when the copy is not loaded or drops the answer as old, and
         // neither write can cost the other.
+        let credits: bigint | null = null;
         if (parts.movement === null) this.log(`copy: no ledger entry for ${input.method} ${input.path}: its transaction cannot be read`);
-        else if (parts.movement !== undefined) await this.ledger.record({ ...parts.movement, receivedAt: at, answerStamp: input.receivedAt.getTime(), label: input.label ?? null });
-        await this.store.transaction((tx) => write(tx, parts, at));
+        else if (parts.movement !== undefined) credits = await this.ledger.record({ ...parts.movement, receivedAt: at, recordedAt: this.clock(), answerStamp: input.receivedAt.getTime(), label: input.label ?? null });
+        await this.store.transaction((tx) => write(tx, parts, at, credits));
       });
     } catch (err) {
       this.log(`copy: failed to apply ${input.method} ${input.path}: ${err instanceof Error ? err.message : String(err)}`);
@@ -331,13 +333,22 @@ async function nextPosition(tx: CopyStore, kind: Kind): Promise<number> {
   return rows.reduce((max, r) => Math.max(max, r.position), -1) + 1;
 }
 
-async function write(tx: CopyStore, parts: Parts, at: number): Promise<void> {
+/** `vouched`: the credits the ledger says are the latest, or null. */
+async function write(tx: CopyStore, parts: Parts, at: number, vouched: bigint | null): Promise<void> {
   // Nothing is applied to a copy that is not loaded: the first reconcile is the first load.
   const agent = await tx.agent();
   if (agent === null) return;
 
-  if (parts.agent?.symbol === agent.symbol && agent.answeredAt <= at) {
-    await tx.putAgent({ symbol: agent.symbol, doc: stringify(parts.agent), answeredAt: at });
+  if (parts.agent?.symbol === agent.symbol) {
+    if (agent.answeredAt <= at) {
+      const next = vouched === null ? parts.agent : { ...parts.agent, credits: vouched };
+      await tx.putAgent({ symbol: agent.symbol, doc: stringify(next), answeredAt: at });
+    } else if (vouched !== null) {
+      // An answer older than the row changes nothing but the balance the ledger vouches for: it arrived late, the money did not.
+      // With other headquarters than the row's it is another universe's.
+      const stored = parse(agentSchema, agent.doc);
+      if (stored.headquarters === parts.agent.headquarters) await tx.putAgent({ symbol: agent.symbol, doc: stringify({ ...stored, credits: vouched }), answeredAt: agent.answeredAt });
+    }
   }
 
   // The sender's cargo as it was, for the name and description of a line the receiver does not have yet.

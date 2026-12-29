@@ -36,6 +36,13 @@ export interface LedgerRow {
   readonly endedAt: number | null;
 }
 
+/** A read of the game's credits: when it was sent and received, and what it said. */
+export interface CheckedRead {
+  readonly sentAt: number;
+  readonly receivedAt: number;
+  readonly credits: bigint;
+}
+
 export type NewLedger = Pick<LedgerRow, "agentSymbol" | "headquarters" | "countsSince" | "openingCredits" | "openerGameTime">;
 
 export interface EntryRow {
@@ -64,14 +71,21 @@ export interface EntryRow {
 export interface LedgerStore {
   /** Every ledger, oldest first. */
   ledgers(): Promise<LedgerRow[]>;
-  /** The newest ledger of an agent with these headquarters. */
-  newest(agentSymbol: string, headquarters: string): Promise<LedgerRow | null>;
+  /** The ledgers of an agent with these headquarters, oldest first. */
+  ledgersOf(agentSymbol: string, headquarters: string): Promise<LedgerRow[]>;
   open(ledger: NewLedger): Promise<LedgerRow>;
   /** A ledger's entries, in the order they were added. */
   entries(ledgerId: bigint): Promise<EntryRow[]>;
+  /** Those received at `from` or later. */
+  entriesFrom(ledgerId: bigint, from: number): Promise<EntryRow[]>;
+  /** Whether a movement received at `from` or later left `credits` and happened at `occurredFrom` or later (null: whenever). */
+  leftBalance(ledgerId: bigint, credits: bigint, from: number, occurredFrom: number | null): Promise<boolean>;
   has(ledgerId: bigint, movementKey: string): Promise<boolean>;
   /** Adds the entry and sets its ledger's accounted credits; call it inside `transaction`. */
   add(entry: EntryRow, accountedCredits: bigint): Promise<void>;
+  setChecked(ledgerId: bigint, read: CheckedRead): Promise<void>;
+  setResetDate(ledgerId: bigint, resetDate: string): Promise<void>;
+  setEndedAt(ledgerId: bigint, at: number): Promise<void>;
   /** `fn` sees one consistent state, committed when it resolves and dropped when it rejects. */
   transaction<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T>;
 }
@@ -131,9 +145,8 @@ export class SqlLedgerStore implements LedgerStore {
     return (await this.sql.execute(`SELECT ${LEDGER_COLUMNS} FROM ledger ORDER BY id ASC`)).map(ledgerOf);
   }
 
-  async newest(agentSymbol: string, headquarters: string): Promise<LedgerRow | null> {
-    const found = await this.sql.execute(`SELECT ${LEDGER_COLUMNS} FROM ledger WHERE agent_symbol = ? AND headquarters = ? ORDER BY id DESC LIMIT 1`, [agentSymbol, headquarters]);
-    return found[0] === undefined ? null : ledgerOf(found[0]);
+  async ledgersOf(agentSymbol: string, headquarters: string): Promise<LedgerRow[]> {
+    return (await this.sql.execute(`SELECT ${LEDGER_COLUMNS} FROM ledger WHERE agent_symbol = ? AND headquarters = ? ORDER BY id ASC`, [agentSymbol, headquarters])).map(ledgerOf);
   }
 
   async open(ledger: NewLedger): Promise<LedgerRow> {
@@ -146,13 +159,26 @@ export class SqlLedgerStore implements LedgerStore {
       opening,
       ledger.openerGameTime === null ? null : toDatetime(ledger.openerGameTime),
     ]);
-    const opened = await this.newest(ledger.agentSymbol, ledger.headquarters);
-    if (opened === null) throw new Error("the ledger just opened is not there");
-    return opened;
+    // Of its agent and headquarters none other is running: that is why this one is opened.
+    const found = await this.sql.execute(`SELECT ${LEDGER_COLUMNS} FROM ledger WHERE agent_symbol = ? AND headquarters = ? AND ended_at IS NULL`, [ledger.agentSymbol, ledger.headquarters]);
+    if (found[0] === undefined) throw new Error("the ledger just opened is not there");
+    return ledgerOf(found[0]);
   }
 
   async entries(ledgerId: bigint): Promise<EntryRow[]> {
     return (await this.sql.execute(`SELECT ${ENTRY_COLUMNS} FROM ledger_entry WHERE ledger_id = ? ORDER BY id ASC`, [ledgerId.toString()])).map(entryOf);
+  }
+
+  async entriesFrom(ledgerId: bigint, from: number): Promise<EntryRow[]> {
+    return (await this.sql.execute(`SELECT ${ENTRY_COLUMNS} FROM ledger_entry WHERE ledger_id = ? AND received_at >= ? ORDER BY id ASC`, [ledgerId.toString(), toDatetime(from)])).map(entryOf);
+  }
+
+  async leftBalance(ledgerId: bigint, credits: bigint, from: number, occurredFrom: number | null): Promise<boolean> {
+    const found = await this.sql.execute(
+      `SELECT id FROM ledger_entry WHERE ledger_id = ? AND received_at >= ? AND credits_after = ? AND type <> 'difference'${occurredFrom === null ? "" : " AND occurred_at >= ?"} LIMIT 1`,
+      [ledgerId.toString(), toDatetime(from), credits.toString(), ...(occurredFrom === null ? [] : [toDatetime(occurredFrom)])],
+    );
+    return found.length > 0;
   }
 
   async has(ledgerId: bigint, movementKey: string): Promise<boolean> {
@@ -180,6 +206,23 @@ export class SqlLedgerStore implements LedgerStore {
       entry.labelContract,
     ]);
     await this.sql.execute("UPDATE ledger SET accounted_credits = ? WHERE id = ?", [accountedCredits.toString(), entry.ledgerId.toString()]);
+  }
+
+  async setChecked(ledgerId: bigint, read: CheckedRead): Promise<void> {
+    await this.sql.execute("UPDATE ledger SET checked_sent_at = ?, checked_received_at = ?, checked_credits = ? WHERE id = ?", [
+      toDatetime(read.sentAt),
+      toDatetime(read.receivedAt),
+      read.credits.toString(),
+      ledgerId.toString(),
+    ]);
+  }
+
+  async setResetDate(ledgerId: bigint, resetDate: string): Promise<void> {
+    await this.sql.execute("UPDATE ledger SET reset_date = ? WHERE id = ?", [resetDate, ledgerId.toString()]);
+  }
+
+  async setEndedAt(ledgerId: bigint, at: number): Promise<void> {
+    await this.sql.execute("UPDATE ledger SET ended_at = ? WHERE id = ?", [toDatetime(at), ledgerId.toString()]);
   }
 
   transaction<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> {

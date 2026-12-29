@@ -16,6 +16,7 @@ import { SqlLedgerStore } from "./ledger/store";
 import { setUpDatabase } from "./db/setup";
 import { CallerGone, GatewayClient } from "./gateway/client";
 import { UnreadableAnswer, UpstreamError, writeUpstreamError } from "./gateway/errors";
+import { createUniverseSource, statusUrlFrom } from "./authStatus";
 import { declaring, routePolicy, type Policy, type Registrar } from "./auth";
 import { ConfigError, DEFAULT_AUTOMATION_URL, loadConfig, type Config } from "./config";
 import { RegisterRoutes } from "./generated/routes";
@@ -228,7 +229,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
       corsAllowedOrigin: config.corsAllowedOrigin,
       auth: createExpressAuth(config.introspection),
       gateway,
-      copy: new Copy({ store: new SqlCopyStore(sql), ledger: new Ledger(new SqlLedgerStore(sql), (line) => { console.error(line); }), gateway }),
+      copy: new Copy({ store: new SqlCopyStore(sql), ledger: new Ledger(new SqlLedgerStore(sql), (line) => { console.error(line); }), universe: createUniverseSource(statusUrlFrom(config.introspection.url)), gateway }),
       verdictSource: createFetchVerdict(config.automationServiceUrl),
       history: new HistoryStore(sql),
       log: (line) => { console.log(line); },

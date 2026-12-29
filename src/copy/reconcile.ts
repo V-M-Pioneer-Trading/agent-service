@@ -11,6 +11,8 @@
  *    is written. A row an action answered after its page was sent keeps the stored value (no difference), and so does a row the
  *    walk did not list that was answered after the walk began (bought meanwhile).
  *  - A failed walk or an upstream error changes nothing: the copy and `last_reconciled_at` stay as they were.
+ *  - After the walk the universe's reset date is asked of auth-service, and after the compare-and-write, on the same lock, the
+ *    money ledger is held against the agent read (meta#474). Neither can fail the reconcile.
  */
 
 import { UnreadableAnswer } from "../gateway/errors";
@@ -18,6 +20,8 @@ import { stringifyJson } from "../gateway/json";
 import type { Caller, GatewayClient } from "../gateway/client";
 import type { Agent, Contract, Ship } from "../gateway/schema";
 import { instantOfDate, instantOfTime, isZeroTime, toRfc3339 } from "../db/time";
+import type { UniverseSource } from "../authStatus";
+import type { Ledger } from "../ledger";
 import type { Mutex } from "./mutex";
 import { decodeAgent, decodeContract, decodeShip, shipAt } from "./read";
 import type { CopyStore, DifferenceKind, Kind, NewDifference, Row } from "./store";
@@ -118,6 +122,8 @@ const same = (a: Row | undefined, b: Row): boolean => a?.doc === b.doc && a.posi
 
 export interface ReconcileDeps {
   readonly store: CopyStore;
+  readonly ledger: Ledger;
+  readonly universe: UniverseSource;
   readonly gateway: GatewayClient;
   readonly mutex: Mutex;
   readonly clock: () => number;
@@ -128,11 +134,18 @@ export async function reconcile(deps: ReconcileDeps, caller: Caller): Promise<{ 
   const walkStartedAt = clock();
   const agentSentAt = clock();
   const agent = await gateway.getMyAgent(caller);
+  const agentReceivedAt = clock();
   const ships = await walk<Ship>((p) => gateway.getMyShipsPage(caller, p, PAGE_SIZE), (s) => s.symbol, clock, "ships");
   const contracts = await walk<Contract>((p) => gateway.getMyContractsPage(caller, p, PAGE_SIZE), (c) => c.id, clock, "contracts");
-  const at = await deps.mutex.run(() =>
-    deps.store.transaction((tx) => settle(tx, { agent, agentSentAt }, ships, contracts, walkStartedAt, clock())),
-  );
+  // Before the lock: no action waits on auth-service.
+  const resetDate = await deps.universe();
+  const observedAt = clock();
+  const at = await deps.mutex.run(async () => {
+    const settled = await deps.store.transaction((tx) => settle(tx, { agent, agentSentAt }, ships, contracts, walkStartedAt, clock()));
+    const { symbol: agentSymbol, headquarters, credits } = agent;
+    await deps.ledger.compare({ agentSymbol, headquarters, credits, sentAt: agentSentAt, receivedAt: agentReceivedAt, resetDate, observedAt });
+    return settled;
+  });
   return { lastReconciledAt: toRfc3339(instantOfDate(new Date(at))) };
 }
 

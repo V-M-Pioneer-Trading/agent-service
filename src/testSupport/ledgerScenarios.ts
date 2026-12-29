@@ -38,7 +38,9 @@ async function harness(make: () => Promise<LedgerHandle>) {
   const gateway = new GatewayClient(`${url}/proxy`);
   const log: string[] = [];
   const logLine = (l: string): void => void log.push(l);
-  const copy = new Copy({ store: new MemoryCopyStore(), ledger: new Ledger(store, logLine), gateway, clock, log: logLine });
+  // What auth-service would say the universe's reset date is; null: it could not be read.
+  const universe = { date: null as string | null };
+  const copy = new Copy({ store: new MemoryCopyStore(), ledger: new Ledger(store, logLine), universe: () => Promise.resolve(universe.date), gateway, clock, log: logLine });
   const app = createTestApp({ gateway, copy, history: new HistoryStore(new FakeSql()), errorLog: () => undefined }, stubCentre(WRITER)).app;
   type Headers = Record<string, string>;
   const post = (path: string, body?: string, headers: Headers = {}) => {
@@ -51,7 +53,8 @@ async function harness(make: () => Promise<LedgerHandle>) {
     log,
     time,
     store: handle.store,
-    fail: (reason: string): void => {
+    universe,
+    fail: (reason: string | null): void => {
       broken = reason;
     },
     post,
@@ -447,6 +450,408 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
         expect(h.game.requests).toEqual(["POST /proxy/my/ships/S-1/sell"]);
         expect(Object.keys(h.game.headers[0] ?? {}).filter((n) => n.startsWith("x-work"))).toEqual([]);
       });
+    });
+
+    /** A sale of 100 that leaves `credits`; the more it leaves, the later the game made it. */
+    const saleTo = (credits: number): Json => sale(credits, { timestamp: later(credits) });
+    const send = async (data: Json): Promise<void> => {
+      expect((await h.apply("/my/ships/S-1/sell", data)).status).toBe(204);
+    };
+    const reconcile = async (gameCredits: number): Promise<void> => {
+      h.game.agent = agent("MINE", gameCredits);
+      expect((await h.post("/copy/reconcile")).status).toBe(200);
+    };
+    /** The amounts of the entries, by type, in the order added. */
+    const amounts = async (): Promise<[string, bigint][]> => (await h.entries()).map((e) => [e.type, e.amount]);
+    const differences = async (): Promise<bigint[]> => (await h.entries()).filter((e) => e.type === "difference").map((e) => e.amount);
+    /** Opening plus amounts, the accounted credits, and the stored agent's: all `credits`. */
+    const allSay = async (credits: bigint): Promise<void> => {
+      const [opening, sum, accounted] = (await books()).at(-1) ?? [0n, 0n, 0n];
+      const stored = BigInt(((await h.get("/copy/agent")).body as { credits: number }).credits);
+      expect({ openingPlusAmounts: opening + sum, accounted, stored }).toEqual({ openingPlusAmounts: credits, accounted: credits, stored: credits });
+    };
+    /** A loaded copy at 1,000 credits and a ledger opened by one sale to 1,100. */
+    const started = async (): Promise<void> => {
+      await reconcile(1000);
+      await send(saleTo(1100));
+    };
+
+    describe("compared with the game", () => {
+      it("a lost answer shows at the next reconcile as one difference: no ship, no label, neither work nor investment", async () => {
+        await started();
+        await reconcile(1200);
+        expect(await amounts()).toEqual([["sale", 100n], ["difference", 100n]]);
+        expect((await h.entries())[1]).toEqual(
+          expect.objectContaining({ class: "difference", creditsAfter: 1200n, shipSymbol: null, waypointSymbol: null, subject: null, contractId: null, labelKind: null, labelCycle: null, labelContract: null }),
+        );
+        await allSay(1200n);
+        await reconcile(1200);
+        expect(await differences()).toEqual([100n]);
+      });
+
+      it("no gap, no entry; a read never opens a ledger", async () => {
+        await reconcile(1000);
+        expect(await h.store.ledgers()).toEqual([]);
+        await send(saleTo(1100));
+        await reconcile(1100);
+        expect(await amounts()).toEqual([["sale", 100n]]);
+      });
+
+      it("a late answer for a movement already counted: the entry, and the opposite difference", async () => {
+        await started();
+        await reconcile(1200);
+        await send(saleTo(1200));
+        expect(await amounts()).toEqual([["sale", 100n], ["difference", 100n], ["sale", 100n], ["difference", -100n]]);
+        await allSay(1200n);
+        await reconcile(1200);
+        expect(await differences()).toEqual([100n, -100n]);
+      });
+
+      it("two late answers over one read, the earlier first: it cannot be placed until the later one arrives", async () => {
+        await started();
+        await reconcile(1300);
+        await send(saleTo(1200));
+        expect(await differences()).toEqual([200n]);
+        await send(saleTo(1300));
+        expect(await differences()).toEqual([200n, -200n]);
+        await allSay(1300n);
+      });
+
+      it("two late answers over one read, the later first: each is taken back as it arrives", async () => {
+        await started();
+        await reconcile(1300);
+        await send(saleTo(1300));
+        await send(saleTo(1200));
+        expect(await differences()).toEqual([200n, -100n, -100n]);
+        await allSay(1300n);
+      });
+
+      it("two equal amounts, one in the read and one after it", async () => {
+        await started();
+        await reconcile(1200);
+        await send(saleTo(1300));
+        expect(await differences()).toEqual([100n]);
+        await allSay(1300n);
+        await send(saleTo(1200));
+        expect(await differences()).toEqual([100n, -100n]);
+        await allSay(1300n);
+      });
+
+      it("an answer that arrives during the walk, with a real gap before it", async () => {
+        await started();
+        h.game.agent = agent("MINE", 1200);
+        h.game.holdTarget = "/proxy/my/ships";
+        const running = h.post("/copy/reconcile").then((r) => r.status);
+        await h.game.held_();
+        await send(saleTo(1300));
+        h.game.release();
+        expect(await running).toBe(200);
+        expect(await differences()).toEqual([100n]);
+        await allSay(1300n);
+      });
+
+      it("a late answer during the next walk", async () => {
+        await started();
+        await reconcile(1200);
+        h.game.holdTarget = "/proxy/my/ships";
+        const running = h.post("/copy/reconcile").then((r) => r.status);
+        await h.game.held_();
+        await send(saleTo(1200));
+        h.game.release();
+        expect(await running).toBe(200);
+        expect(await differences()).toEqual([100n, -100n]);
+        await allSay(1200n);
+      });
+
+      /** Three movements in the game's order, from 1,000 to 1,300 credits. */
+      const accept = (credits: number): [string, Json] => ["/my/contracts/C-1/accept", { agent: agent("MINE", credits), contract: contract("C-1", { accepted: true }) }];
+      const sold = (credits: number): [string, Json] => ["/my/ships/S-1/sell", saleTo(credits)];
+      const games: [string, [string, Json][]][] = [
+        ["the accept first", [accept(1100), sold(1200), sold(1300)]],
+        ["the accept in the middle", [sold(1100), accept(1200), sold(1300)]],
+        ["the accept last", [sold(1100), sold(1200), accept(1300)]],
+      ];
+      const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+      const arrivals = games.flatMap(([name, game]) => orders.map((o): [string, string, [string, Json][]] => [name, o.join(""), o.flatMap((i) => game.slice(i, i + 1))]));
+
+      it.each(arrivals)("%s, arriving %s: after a reconcile the ledger, the stored agent and the game agree", async (name, _order, sends) => {
+        await reconcile(1000);
+        for (const [path, data] of sends) expect((await h.apply(path, data)).status).toBe(204);
+        // With the accept between two sales the answers alone settle it.
+        if (name === "the accept in the middle") await allSay(1300n);
+        await reconcile(1300);
+        await allSay(1300n);
+      });
+
+      it("a failed ledger write shows up as a difference", async () => {
+        await started();
+        h.fail("the ledger is down");
+        await send(saleTo(1200));
+        h.fail(null);
+        await reconcile(1200);
+        expect(await amounts()).toEqual([["sale", 100n], ["difference", 100n]]);
+        await allSay(1200n);
+      });
+
+      it("a ledger that cannot be compared does not fail the reconcile", async () => {
+        await started();
+        h.fail("the ledger is down");
+        await reconcile(1200);
+        expect(h.log).toContain("ledger: failed to compare with the game: the ledger is down");
+        expect(((await h.get("/copy/agent")).body as Json).credits).toBe(1200);
+      });
+
+      it("a walk that fails compares nothing", async () => {
+        await started();
+        h.game.agent = agent("MINE", 5);
+        h.game.failTarget = "/proxy/my/contracts";
+        expect((await h.post("/copy/reconcile")).status).toBe(500);
+        expect(await differences()).toEqual([]);
+      });
+
+      it("a read of another agent or other headquarters than any ledger's is not compared", async () => {
+        await started();
+        h.game.agent = { ...agent("MINE", 9), headquarters: "X9-Z-1" };
+        expect((await h.post("/copy/reconcile")).status).toBe(200);
+        h.game.agent = agent("OTHER", 9);
+        expect((await h.post("/copy/reconcile")).status).toBe(200);
+        expect(await differences()).toEqual([]);
+      });
+    });
+
+    describe("what the last read vouches for", () => {
+      const stored = async (): Promise<number> => ((await h.get("/copy/agent")).body as { credits: number }).credits;
+      /** Read 1,100; a sale of 50 is lost; then +100 and -100 arrive, so the ledger is at 1,100 again and the game at 1,150. */
+      it.each([["minutes later", 5 * 60_000], ["within 30 s of the read", 0]])("not the balance after a lost sale: %s", async (_when, wait) => {
+        await started();
+        // Past the window of the first sale, so that only the read could vouch for 1,100.
+        h.time.now += 60_000;
+        await reconcile(1100);
+        h.time.now += wait;
+        await send(saleTo(1250));
+        await h.apply("/my/ships/S-1/purchase", sale(1150, { type: "PURCHASE", timestamp: later(1300) }));
+        expect((await books()).at(-1)?.[2]).toBe(1100n);
+        expect(await stored()).toBe(1150);
+        // Neither a priced-0 answer nor the same one again settles anything, so the read vouches for neither.
+        await h.apply("/my/ships/S-1/refuel", { agent: agent("MINE", 1150), transaction: trade({ totalPrice: 0 }) });
+        expect(await stored()).toBe(1150);
+        await h.apply("/my/ships/S-1/purchase", sale(1150, { type: "PURCHASE", timestamp: later(1300) }));
+        expect(await stored()).toBe(1150);
+      });
+
+      const refuelled = async (credits: number, at: number): Promise<void> => {
+        await h.apply("/my/ships/S-1/refuel", { agent: agent("MINE", credits), transaction: trade({ totalPrice: 72, timestamp: later(at) }) });
+      };
+
+      it("not the balance after a lost refuel, though an earlier sale left the ledger's", async () => {
+        await started();
+        // Lost: a refuel of 72, to 1,028. Then a sale of 4,000 and another refuel of 72.
+        await send(sale(5028, { totalPrice: 4000, timestamp: later(2000) }));
+        await refuelled(4956, 3000);
+        expect((await books()).at(-1)?.[2]).toBe(5028n);
+        expect(await stored()).toBe(4956);
+      });
+
+      it("an answer without a game time, after a later one: the balance that one left", async () => {
+        await started();
+        await send(saleTo(1300));
+        await h.apply("/my/contracts/C-1/accept", { agent: agent("MINE", 1200), contract: contract("C-1", { accepted: true }) });
+        expect((await books()).at(-1)?.[2]).toBe(1300n);
+        expect(await stored()).toBe(1300);
+      });
+    });
+
+    describe("a read that cannot be placed", () => {
+      /** A sale of `price` that leaves `credits`, made `at` ms after the first. */
+      const sold = async (credits: number, price: number, at: number): Promise<void> => {
+        await send(sale(credits, { totalPrice: price, timestamp: later(at) }));
+      };
+
+      it("a movement that fits both in and out is not placed: nothing is written, also not at the next reconcile", async () => {
+        await reconcile(1000);
+        await sold(1007, 7, 1000);
+        await h.apply("/my/ships/S-1/purchase", sale(957, { type: "PURCHASE", totalPrice: 50, timestamp: later(2000) }));
+        await reconcile(957);
+        await sold(1007, 50, 3000);
+        expect(await differences()).toEqual([]);
+        await reconcile(1007);
+        expect(await differences()).toEqual([]);
+        await allSay(1007n);
+      });
+
+      /** Starts a reconcile whose agent read says `credits` and whose walk waits; returns how to end it. */
+      const walking = async (credits: number): Promise<() => Promise<void>> => {
+        h.game.agent = agent("MINE", credits);
+        h.game.holdTarget = "/proxy/my/ships";
+        const running = h.post("/copy/reconcile").then((r) => r.status);
+        await h.game.held_();
+        return async () => {
+          h.game.release();
+          expect(await running).toBe(200);
+          h.game.holdTarget = null;
+        };
+      };
+
+      it("a read from before the opening, the opener a window later: no difference", async () => {
+        const end = await walking(1000);
+        h.time.now += 35_000;
+        // A sale of 50 to 1,050, then one of 100 to 1,150: the second answers first and opens the ledger.
+        await sold(1150, 100, 2000);
+        await sold(1050, 50, 1000);
+        await end();
+        expect(await differences()).toEqual([]);
+        await reconcile(1150);
+        expect(await differences()).toEqual([]);
+      });
+
+      it("a read from before the opening, the opener within a window and out by its balance: no difference", async () => {
+        const end = await walking(1000);
+        // +50 (before the opening), +100 the opener, -150 (lost), +50: the balance is back where the read was.
+        await sold(1150, 100, 2000);
+        await sold(1050, 50, 3000);
+        await end();
+        expect(await differences()).toEqual([]);
+      });
+
+      it("a late answer that settles against a read from before the opening: no difference", async () => {
+        const end = await walking(1000);
+        await sold(1150, 100, 2000);
+        await end();
+        await sold(1050, 50, 3000);
+        expect(await differences()).toEqual([]);
+      });
+    });
+
+    describe("which ledger a read is held against", () => {
+      const OLD = "2026-12-06T00:00:00.000Z";
+      const NEW = "2026-12-13T00:00:00.000Z";
+      const moved = (credits: number, symbol = "MINE"): Json => ({ ...agent(symbol, credits), headquarters: "X9-Z-1" });
+      const soldThere = async (credits: number): Promise<void> => {
+        await send({ ...sale(), agent: moved(credits), transaction: trade({ timestamp: later(credits) }) });
+      };
+      const readThere = async (credits: number): Promise<void> => {
+        h.game.agent = moved(credits);
+        expect((await h.post("/copy/reconcile")).status).toBe(200);
+      };
+      const state = async (): Promise<[string, string | null, boolean][]> => (await h.store.ledgers()).map((l) => [l.headquarters, l.resetDate, l.endedAt !== null]);
+
+      it("the one of the read's agent and headquarters, also when a delayed answer of the old universe opened one after it", async () => {
+        await reconcile(1000);
+        await soldThere(500);
+        await send(saleTo(1100));
+        h.universe.date = NEW;
+        await readThere(700);
+        expect(await state()).toEqual([["X9-Z-1", NEW, false], ["X1-A-1", null, false]]);
+        expect(await differences()).toEqual([200n]);
+      });
+
+      it("a later date ends the old ledger when the headquarters are new and no ledger has them yet", async () => {
+        await started();
+        h.universe.date = OLD;
+        await reconcile(1100);
+        h.universe.date = NEW;
+        await readThere(175000);
+        expect(await state()).toEqual([["X1-A-1", OLD, true]]);
+      });
+
+      it("a later date ends every older dated ledger, also when the new one is already open; an undated one is left alone", async () => {
+        await started();
+        h.universe.date = OLD;
+        await reconcile(1100);
+        await send({ ...sale(), agent: agent("OTHER", 300), transaction: trade({ timestamp: later(1) }) });
+        await soldThere(500);
+        h.universe.date = NEW;
+        await readThere(500);
+        expect(await state()).toEqual([["X1-A-1", OLD, true], ["X1-A-1", null, false], ["X9-Z-1", NEW, false]]);
+      });
+    });
+
+    describe("a game reset", () => {
+      const OLD = "2026-12-06T00:00:00.000Z";
+      const NEW = "2026-12-13T00:00:00.000Z";
+      const dates = async (): Promise<(string | null)[]> => (await h.store.ledgers()).map((l) => l.resetDate);
+      const stored = async (): Promise<number> => ((await h.get("/copy/agent")).body as { credits: number }).credits;
+
+      it("the first date read is filled in; the same or an older one changes nothing, and the comparison runs", async () => {
+        await started();
+        h.universe.date = OLD;
+        await reconcile(1100);
+        expect(await dates()).toEqual([OLD]);
+        await reconcile(1200);
+        h.universe.date = "2026-11-29T00:00:00.000Z";
+        await reconcile(1300);
+        expect([await dates(), await differences()]).toEqual([[OLD], [100n, 100n]]);
+      });
+
+      it("no readable date leaves the dates alone and still compares", async () => {
+        await started();
+        h.universe.date = OLD;
+        await reconcile(1100);
+        h.universe.date = null;
+        await reconcile(1200);
+        expect([await dates(), await differences()]).toEqual([[OLD], [100n]]);
+      });
+
+      it("a later date ends the ledger: no difference for the jump, and the next answer opens a new one the old entries never enter", async () => {
+        await started();
+        h.universe.date = OLD;
+        await reconcile(1100);
+        h.universe.date = NEW;
+        await reconcile(175000);
+        const [old] = await h.store.ledgers();
+        expect([old?.endedAt === null, await differences()]).toEqual([false, []]);
+        // Still the ended ledger's while there is no other: not compared.
+        h.universe.date = null;
+        await reconcile(175000);
+        expect(await differences()).toEqual([]);
+        await send(saleTo(175100));
+        h.universe.date = NEW;
+        await reconcile(175100);
+        expect(await dates()).toEqual([OLD, NEW]);
+        expect(await books()).toEqual([[1000n, 100n, 1100n], [175000n, 100n, 175100n]]);
+        await allSay(175100n);
+      });
+
+      it("an answer received before the ledger ended still belongs to it, also after the new one opened", async () => {
+        await started();
+        h.universe.date = OLD;
+        await reconcile(1100);
+        const before = iso(h.time.now);
+        h.universe.date = NEW;
+        await reconcile(175000);
+        await send(saleTo(175100));
+        expect((await h.apply("/my/ships/S-1/sell", saleTo(1200), { receivedAt: before })).status).toBe(204);
+        expect(await books()).toEqual([[1000n, 200n, 1200n], [175000n, 100n, 175100n]]);
+        expect(await stored()).toBe(175100);
+      });
+
+      it("a late answer of an old ledger that never got a date leaves the row of the new headquarters alone", async () => {
+        await started();
+        const before = iso(h.time.now);
+        h.universe.date = NEW;
+        h.game.agent = { ...agent("MINE", 175000), headquarters: "X9-Z-1" };
+        expect((await h.post("/copy/reconcile")).status).toBe(200);
+        expect((await h.apply("/my/ships/S-1/sell", saleTo(1200), { receivedAt: before })).status).toBe(204);
+        expect((await books())[0]).toEqual([1000n, 200n, 1200n]);
+        expect(await stored()).toBe(175000);
+      });
+
+      it("a new universe's answer after the end: its own balance is written", async () => {
+        await started();
+        h.universe.date = OLD;
+        await reconcile(1100);
+        h.universe.date = NEW;
+        await reconcile(175000);
+        await send(saleTo(175100));
+        expect(await stored()).toBe(175100);
+      });
+    });
+
+    it("a reconcile costs the game what it did before", async () => {
+      await started();
+      const before = h.game.requests.length;
+      await reconcile(1200);
+      expect(h.game.requests.slice(before)).toEqual(["GET /proxy/my/agent", "GET /proxy/my/ships?page=1&limit=20", "GET /proxy/my/contracts?page=1&limit=20"]);
     });
 
     it("an action costs the game one request, its own, and a forwarded answer none", async () => {

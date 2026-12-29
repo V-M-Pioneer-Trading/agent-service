@@ -8,13 +8,28 @@
  *
  * A ledger is opened by the first movement it sees, with the balance before it as its opening balance. An answer that happened
  * before that one is inside the balance and makes no entry.
+ *
+ * `compare` holds the ledger against a read of the game's credits (a reconcile's). A gap becomes one `difference` entry. The read
+ * is stored, and a movement that arrives late is held against it again: what the read had already counted is taken back by an
+ * opposite difference. A universe with a later reset date ends the ledger. It never rejects either.
  */
 
 import { createHash } from "node:crypto";
 import { instantOfTime, isZeroTime } from "../db/time";
 import type { UnencodableTime } from "../gateway/json";
-import type { EntryClass, LedgerRow, LedgerStore } from "./store";
+import { settle } from "./settle";
+import type { CheckedRead, EntryClass, LedgerRow, LedgerStore } from "./store";
 import { ANSWER_WINDOW_MS } from "./window";
+
+/** A reconcile's read of the agent, and what it learned of the universe. */
+export interface GameRead extends CheckedRead {
+  readonly agentSymbol: string;
+  readonly headquarters: string;
+  /** The universe's reset date (RFC 3339); null: not known. */
+  readonly resetDate: string | null;
+  /** When the reset date was read. */
+  readonly observedAt: number;
+}
 
 export type MovementType = "sale" | "cargo_purchase" | "contract_accept" | "contract_fulfil" | "ship" | "fuel" | "repair" | "scrap" | "mount" | "module" | "chart";
 
@@ -48,6 +63,8 @@ export interface Recorded extends Movement {
   readonly receivedAt: number;
   /** `receivedAt` as the sender gave it: what tells two answers without a game time apart. */
   readonly answerStamp: number;
+  /** When it is recorded, on our clock. */
+  readonly recordedAt: number;
   /** null: nothing was said, the action was made by hand. */
   readonly label: Label | null;
 }
@@ -87,6 +104,22 @@ function isBeforeOpening(ledger: LedgerRow, m: Recorded, amount: bigint): boolea
   return m.receivedAt - ledger.countsSince <= ANSWER_WINDOW_MS && m.agent.credits === ledger.openingCredits && m.agent.credits - amount !== ledger.accountedCredits;
 }
 
+/**
+ * The accounted credits of a running ledger, when a balance the game reported confirms them: the credits after of a movement
+ * received in the last answer window that did not happen before this answer, or the last read's. The read confirms them only when
+ * this answer's settlement placed every movement (`placed`): a balance that came back to the read's can hide a lost answer.
+ */
+async function vouched(tx: LedgerStore, ledger: LedgerRow, m: Recorded, placed = false): Promise<bigint | null> {
+  const { accountedCredits } = ledger;
+  if (ledger.endedAt !== null) return null;
+  if (placed && accountedCredits === ledger.checkedCredits) return accountedCredits;
+  const left = await tx.leftBalance(ledger.id, accountedCredits, m.recordedAt - ANSWER_WINDOW_MS, millisOf(m.gameTime));
+  return left ? accountedCredits : null;
+}
+
+/** An answer that left the accounted balance and is itself recent confirms it: every answer that arrives in order. */
+const confirmsItself = (m: Recorded, accountedCredits: bigint): boolean => m.agent.credits === accountedCredits && m.recordedAt - m.receivedAt <= ANSWER_WINDOW_MS;
+
 const orNull = (text: string): string | null => (text === "" ? null : text);
 
 export class Ledger {
@@ -98,35 +131,66 @@ export class Ledger {
     this.log = log;
   }
 
-  /** Never rejects. */
-  async record(movement: Recorded): Promise<void> {
+  /**
+   * Writes the movement's entry. Resolves with the credits the ledger vouches for as the agent's latest, or null when it cannot
+   * tell (then the answer's own balance is as good as any). Never rejects.
+   */
+  async record(movement: Recorded): Promise<bigint | null> {
     try {
-      await this.write(movement);
+      return await this.write(movement);
     } catch (err) {
       this.log(`ledger: failed to record a ${movement.type}: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
     }
   }
 
-  private async write(m: Recorded): Promise<void> {
-    if (m.price === 0n) return;
+  /** Never rejects. */
+  async compare(read: GameRead): Promise<void> {
+    try {
+      await this.store.transaction(async (tx) => {
+        const running: LedgerRow[] = [];
+        for (const l of await tx.ledgers()) {
+          if (l.endedAt !== null) continue;
+          // A later universe than a ledger's ends it, whoever's it is. An undated one is left alone.
+          if (read.resetDate !== null && l.resetDate !== null && Date.parse(read.resetDate) > Date.parse(l.resetDate)) await tx.setEndedAt(l.id, read.observedAt);
+          else running.push(l);
+        }
+        // There is at most one. A read never opens a ledger.
+        const ledger = running.find((l) => l.agentSymbol === read.agentSymbol && l.headquarters === read.headquarters);
+        if (ledger === undefined) return;
+        if (read.resetDate !== null && ledger.resetDate === null) await tx.setResetDate(ledger.id, read.resetDate);
+        const checked = { sentAt: read.sentAt, receivedAt: read.receivedAt, credits: read.credits };
+        await tx.setChecked(ledger.id, checked);
+        await settle(tx, ledger, checked, { receivedAt: read.receivedAt, key: null });
+      });
+    } catch (err) {
+      this.log(`ledger: failed to compare with the game: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private async write(m: Recorded): Promise<bigint | null> {
     const { symbol, headquarters, credits } = m.agent;
     if (symbol === "" || headquarters === "") {
-      this.log(`ledger: no entry for a ${m.type}: the answer names no agent or no headquarters`);
-      return;
+      if (m.price !== 0n) this.log(`ledger: no entry for a ${m.type}: the answer names no agent or no headquarters`);
+      return null;
     }
     const amount = INCOME.has(m.type) ? m.price : -m.price;
     const key = movementKey(m, amount);
-    await this.store.transaction(async (tx) => {
-      let ledger = await tx.newest(symbol, headquarters);
+    return await this.store.transaction(async (tx) => {
+      // The one that was still counting when the answer was received: an old universe's late answer stays in its ledger.
+      let ledger = (await tx.ledgersOf(symbol, headquarters)).find((l) => l.endedAt === null || m.receivedAt < l.endedAt) ?? null;
+      if (m.price === 0n) return ledger === null ? null : await vouched(tx, ledger, m);
+      const opens = ledger === null;
       if (ledger === null) {
         ledger = await tx.open({ agentSymbol: symbol, headquarters, countsSince: m.receivedAt, openingCredits: credits - amount, openerGameTime: millisOf(m.gameTime) });
       } else {
-        if (await tx.has(ledger.id, key)) return;
+        if (await tx.has(ledger.id, key)) return await vouched(tx, ledger, m);
         if (isBeforeOpening(ledger, m, amount)) {
           this.log(`ledger: no entry for a ${m.type}: it happened before the ledger opened`);
-          return;
+          return await vouched(tx, ledger, m);
         }
       }
+      const accountedCredits = ledger.accountedCredits + amount;
       await tx.add(
         {
           ledgerId: ledger.id,
@@ -146,8 +210,18 @@ export class Ledger {
           labelCycle: m.label?.cycle ?? null,
           labelContract: m.label?.contract ?? null,
         },
-        ledger.accountedCredits + amount,
+        accountedCredits,
       );
+      const now = { ...ledger, accountedCredits };
+      const { checkedSentAt: sentAt, checkedReceivedAt: receivedAt, checkedCredits } = ledger;
+      // The last read may already have counted this movement: hold the ledger against it again.
+      const settles = sentAt !== null && receivedAt !== null && checkedCredits !== null && m.receivedAt <= receivedAt + ANSWER_WINDOW_MS;
+      const difference = settles ? await settle(tx, now, { sentAt, receivedAt, credits: checkedCredits }, { receivedAt: m.receivedAt, key }) : null;
+      // A ledger this answer opened confirms nothing but the answer itself.
+      if (opens && !settles) return null;
+      const settled = { ...now, accountedCredits: accountedCredits + (difference ?? 0n) };
+      if (!opens && settled.endedAt === null && confirmsItself(m, settled.accountedCredits)) return settled.accountedCredits;
+      return await vouched(tx, settled, m, difference !== null);
     });
   }
 }

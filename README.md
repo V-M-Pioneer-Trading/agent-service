@@ -333,7 +333,7 @@ the answer's transaction names the path's ship (a repair's `ship.symbol` must to
 the row. Known limit: a reconcile that read the ship before the scrap and settles after puts it back until the next reconcile. An exact
 duplicate delivery of one transfer answer (same `receivedAt`) applies the receiver's units twice: fleet-service sends each answer once
 with no retry, and a strict comparison would drop a real second transfer in the same millisecond. An answer is dropped only when
-older than its row.
+older than its row; the stored agent's credits alone still follow a balance the ledger vouches for.
 
 **Rollback runbook.** The copy tables are inert for the previous image. After reverting this PR and before rolling forward
 again, empty all five (`TRUNCATE TABLE copy_ship, copy_contract, copy_agent, copy_state, copy_difference`, one statement each),
@@ -364,7 +364,17 @@ characters (0x20-0x7E), sent once; HTTP strips spaces at the ends. Anything else
 strings are stored as sent, never interpreted and never passed to st-gateway. No label means the action was made by hand.
 The CORS headers do not allow them, so a browser on another origin cannot send a label.
 
-A rollback needs nothing for the ledger: the previous image ignores its tables.
+**Against the game.** Each reconcile compares the ledger with the credits it read. A gap (a lost answer, a failed write, a
+spend past our services) becomes one entry of type and class **difference**: signed, no ship, no label. An answer that arrives
+after a reconcile already counted it keeps both entries and adds a difference of the opposite amount, so sum differences, do
+not count them. Nothing is rewritten.
+
+**A game reset.** A reconcile also reads the universe's `resetDate` from auth-service (`GET /auth/v1/status`, derived from
+`AUTH_INTROSPECTION_URL` when that ends in `/introspect`; 2 s, no retry). A later date ends every ledger dated earlier, adds no
+difference for the jump in credits, and the next movement opens a new ledger. An unreadable date changes nothing and refuses nothing.
+
+A rollback needs nothing for the ledger: the previous image ignores its tables. What it handled meanwhile shows up as one
+difference.
 
 ### Tunable values
 
@@ -383,6 +393,8 @@ ever needed to differ between environments.
 | difference retention | 30 days | `src/copy/reconcile.ts` | How long a recorded difference is kept |
 | request body | 1 MiB | `src/http/body.ts` | An inbound request body |
 | introspection timeout | 1s | clerk-client | One call to auth-service, body read included. Fixed by the fixture's contract |
+| reset date timeout / answer | 2s / 64 KiB | `src/authStatus.ts` | A reconcile's one read of auth-service's status |
+| answer window | 30s | `src/ledger/window.ts` | How long after a read a late answer is still held against it |
 | introspection answer | 64 KiB | clerk-client | auth-service's answer; anything larger is a `503` |
 | default / max `limit` | 100 / 1000 | `src/controllers/history.controller.ts` | `GET /transactions` page size and ceiling |
 | `headersTimeout` / `requestTimeout` | 10s / 30s | `src/server.ts` | Slow inbound clients |
@@ -405,7 +417,7 @@ up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
 | `copy_ship`, `copy_contract` | `apply`, reconcile | `GET /copy/ships`, `/copy/contracts` (one row per ship or contract: `doc` is the object as written by `stringifyJson`, `position` the game's order) |
 | `copy_agent`, `copy_state` | `apply`, reconcile | `/copy/agent`, `GET /copy` (one row each) |
 | `copy_difference` | reconcile | `GET /copy/differences` |
-| `ledger`, `ledger_entry` | every applied answer that moved credits | no route yet (one ledger per agent and headquarters, one row per movement; kept forever) |
+| `ledger`, `ledger_entry` | every applied answer that moved credits; a reconcile writes `difference` rows and the `checked_*`, `reset_date` and `ended_at` columns | no route yet (one ledger per agent and headquarters, one row per movement; kept forever) |
 
 Money columns are `BIGINT`. A late-game agent's credit balance passes `INT`'s ceiling of
 2,147,483,647, at which point MySQL in strict mode rejects the insert and in non-strict mode
