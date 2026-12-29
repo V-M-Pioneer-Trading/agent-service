@@ -9,8 +9,10 @@ import { HistoryStore } from "../db/history";
 import type { Sql } from "../db/sql";
 import { GatewayClient } from "../gateway/client";
 import type { Verdict } from "../handControl";
+import { Ledger } from "../ledger";
 import { createApp, type AppDeps } from "../server";
 import { MemoryCopyStore } from "./memoryCopyStore";
+import { MemoryLedgerStore } from "./memoryLedgerStore";
 
 export const TEST_ORIGIN = "https://contract.example.test";
 
@@ -34,7 +36,7 @@ export const noHistory = new HistoryStore({
 } satisfies Sql);
 
 /** A copy with nothing in it and no game behind it: reads answer 503, applies do nothing. */
-export const noCopy = new Copy({ store: new MemoryCopyStore(), gateway: noGateway, log: () => undefined });
+export const noCopy = new Copy({ store: new MemoryCopyStore(), ledger: new Ledger(new MemoryLedgerStore(), () => undefined), gateway: noGateway, log: () => undefined });
 
 export function stubCentre(answer: CenterAnswer = { state: "unavailable" }) {
   const asked: string[] = [];

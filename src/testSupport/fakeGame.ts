@@ -97,6 +97,8 @@ export class FakeGame {
   contracts: Json[] = [];
   /** `METHOD target`, every request in the order it came. */
   readonly requests: string[] = [];
+  /** The headers of each request, in the same order. */
+  readonly headers: http.IncomingHttpHeaders[] = [];
   /** Answers every page as page 1, as an upstream that ignores `page` would. */
   ignorePage = false;
   /** Called with the (1-based) page number after a ships page has been answered. */
@@ -130,6 +132,7 @@ export class FakeGame {
     const server = http.createServer((req, res) => {
       const target = req.url ?? "";
       this.requests.push(`${req.method ?? ""} ${target}`);
+      this.headers.push(req.headers);
       req.resume();
       const answer = (): void => {
         const url = new URL(target, "http://x");

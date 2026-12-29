@@ -1,0 +1,188 @@
+/**
+ * @file The ledger's rows (meta#474): the one place that knows the `ledger` and `ledger_entry` tables. The rest of `ledger/` takes a
+ * `LedgerStore`, which the unit tests replace with `testSupport/memoryLedgerStore.ts` and the integration test runs the same
+ * scenarios against on a real MySQL. Entries are only ever added: nothing here changes or deletes one.
+ *
+ * Times are milliseconds since the epoch in the interface and DATETIME(3) in the tables; money and units are bigint, BIGINT.
+ */
+
+import { asText, type Sql, type SqlRow, type SqlValue } from "../db/sql";
+import { fromDatetime, toDatetime } from "../db/time";
+import type { MovementType } from ".";
+
+/** A movement's type, or the difference a compare with the game found. */
+export type EntryType = MovementType | "difference";
+export type EntryClass = "work" | "investment" | "difference";
+
+/** One ledger: what one agent of one universe was paid and paid. */
+export interface LedgerRow {
+  readonly id: bigint;
+  readonly agentSymbol: string;
+  readonly headquarters: string;
+  /** The universe's reset date; null until a reconcile has read it. */
+  readonly resetDate: string | null;
+  /** The ledger never claims to count from before this. */
+  readonly countsSince: number;
+  readonly openingCredits: bigint;
+  /** The game's time of the movement that opened the ledger; null when it had none. */
+  readonly openerGameTime: number | null;
+  /** The opening balance plus every entry's amount. */
+  readonly accountedCredits: bigint;
+  /** The last read of the game the ledger was compared with. */
+  readonly checkedSentAt: number | null;
+  readonly checkedReceivedAt: number | null;
+  readonly checkedCredits: bigint | null;
+  /** Set once a later universe was seen: no answer received after it belongs here. */
+  readonly endedAt: number | null;
+}
+
+export type NewLedger = Pick<LedgerRow, "agentSymbol" | "headquarters" | "countsSince" | "openingCredits" | "openerGameTime">;
+
+export interface EntryRow {
+  readonly ledgerId: bigint;
+  /** The identity of the movement, so that the same answer counts once. */
+  readonly movementKey: string;
+  readonly type: EntryType;
+  readonly class: EntryClass;
+  /** Signed: what the credits changed by. */
+  readonly amount: bigint;
+  readonly creditsAfter: bigint;
+  /** The game's time, else `receivedAt`. */
+  readonly occurredAt: number;
+  readonly receivedAt: number;
+  readonly shipSymbol: string | null;
+  readonly waypointSymbol: string | null;
+  /** The good, part or ship type. */
+  readonly subject: string | null;
+  readonly units: bigint | null;
+  readonly contractId: string | null;
+  readonly labelKind: string | null;
+  readonly labelCycle: string | null;
+  readonly labelContract: string | null;
+}
+
+export interface LedgerStore {
+  /** Every ledger, oldest first. */
+  ledgers(): Promise<LedgerRow[]>;
+  /** The newest ledger of an agent with these headquarters. */
+  newest(agentSymbol: string, headquarters: string): Promise<LedgerRow | null>;
+  open(ledger: NewLedger): Promise<LedgerRow>;
+  /** A ledger's entries, in the order they were added. */
+  entries(ledgerId: bigint): Promise<EntryRow[]>;
+  has(ledgerId: bigint, movementKey: string): Promise<boolean>;
+  /** Adds the entry and sets its ledger's accounted credits; call it inside `transaction`. */
+  add(entry: EntryRow, accountedCredits: bigint): Promise<void>;
+  /** `fn` sees one consistent state, committed when it resolves and dropped when it rejects. */
+  transaction<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T>;
+}
+
+const LEDGER_COLUMNS = "id, agent_symbol, headquarters, reset_date, counts_since, opening_credits, accounted_credits, checked_sent_at, checked_received_at, checked_credits, ended_at, opener_game_time";
+const ENTRY_COLUMNS =
+  "ledger_id, movement_key, type, class, amount, credits_after, occurred_at, received_at, ship_symbol, waypoint_symbol, subject, units, contract_id, label_kind, label_cycle, label_contract";
+
+const textOrNull = (v: unknown): string | null => (v === null ? null : asText(v));
+const big = (v: unknown): bigint => BigInt(asText(v));
+const bigOrNull = (v: unknown): bigint | null => (v === null ? null : big(v));
+const timeOrNull = (v: unknown): number | null => (v === null ? null : fromDatetime(v));
+const sqlBig = (v: bigint | null): SqlValue => (v === null ? null : v.toString());
+
+const ledgerOf = (r: SqlRow): LedgerRow => ({
+  id: big(r[0]),
+  agentSymbol: asText(r[1]),
+  headquarters: asText(r[2]),
+  resetDate: textOrNull(r[3]),
+  countsSince: fromDatetime(r[4]),
+  openingCredits: big(r[5]),
+  accountedCredits: big(r[6]),
+  checkedSentAt: timeOrNull(r[7]),
+  checkedReceivedAt: timeOrNull(r[8]),
+  checkedCredits: bigOrNull(r[9]),
+  endedAt: timeOrNull(r[10]),
+  openerGameTime: timeOrNull(r[11]),
+});
+
+const entryOf = (r: SqlRow): EntryRow => ({
+  ledgerId: big(r[0]),
+  movementKey: asText(r[1]),
+  type: asText(r[2]) as EntryType,
+  class: asText(r[3]) as EntryClass,
+  amount: big(r[4]),
+  creditsAfter: big(r[5]),
+  occurredAt: fromDatetime(r[6]),
+  receivedAt: fromDatetime(r[7]),
+  shipSymbol: textOrNull(r[8]),
+  waypointSymbol: textOrNull(r[9]),
+  subject: textOrNull(r[10]),
+  units: bigOrNull(r[11]),
+  contractId: textOrNull(r[12]),
+  labelKind: textOrNull(r[13]),
+  labelCycle: textOrNull(r[14]),
+  labelContract: textOrNull(r[15]),
+});
+
+export class SqlLedgerStore implements LedgerStore {
+  private readonly sql: Sql;
+
+  constructor(sql: Sql) {
+    this.sql = sql;
+  }
+
+  async ledgers(): Promise<LedgerRow[]> {
+    return (await this.sql.execute(`SELECT ${LEDGER_COLUMNS} FROM ledger ORDER BY id ASC`)).map(ledgerOf);
+  }
+
+  async newest(agentSymbol: string, headquarters: string): Promise<LedgerRow | null> {
+    const found = await this.sql.execute(`SELECT ${LEDGER_COLUMNS} FROM ledger WHERE agent_symbol = ? AND headquarters = ? ORDER BY id DESC LIMIT 1`, [agentSymbol, headquarters]);
+    return found[0] === undefined ? null : ledgerOf(found[0]);
+  }
+
+  async open(ledger: NewLedger): Promise<LedgerRow> {
+    const opening = ledger.openingCredits.toString();
+    await this.sql.execute("INSERT INTO ledger (agent_symbol, headquarters, counts_since, opening_credits, accounted_credits, opener_game_time) VALUES (?, ?, ?, ?, ?, ?)", [
+      ledger.agentSymbol,
+      ledger.headquarters,
+      toDatetime(ledger.countsSince),
+      opening,
+      opening,
+      ledger.openerGameTime === null ? null : toDatetime(ledger.openerGameTime),
+    ]);
+    const opened = await this.newest(ledger.agentSymbol, ledger.headquarters);
+    if (opened === null) throw new Error("the ledger just opened is not there");
+    return opened;
+  }
+
+  async entries(ledgerId: bigint): Promise<EntryRow[]> {
+    return (await this.sql.execute(`SELECT ${ENTRY_COLUMNS} FROM ledger_entry WHERE ledger_id = ? ORDER BY id ASC`, [ledgerId.toString()])).map(entryOf);
+  }
+
+  async has(ledgerId: bigint, movementKey: string): Promise<boolean> {
+    const found = await this.sql.execute("SELECT id FROM ledger_entry WHERE ledger_id = ? AND movement_key = ?", [ledgerId.toString(), movementKey]);
+    return found.length > 0;
+  }
+
+  async add(entry: EntryRow, accountedCredits: bigint): Promise<void> {
+    await this.sql.execute(`INSERT INTO ledger_entry (${ENTRY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+      entry.ledgerId.toString(),
+      entry.movementKey,
+      entry.type,
+      entry.class,
+      entry.amount.toString(),
+      entry.creditsAfter.toString(),
+      toDatetime(entry.occurredAt),
+      toDatetime(entry.receivedAt),
+      entry.shipSymbol,
+      entry.waypointSymbol,
+      entry.subject,
+      sqlBig(entry.units),
+      entry.contractId,
+      entry.labelKind,
+      entry.labelCycle,
+      entry.labelContract,
+    ]);
+    await this.sql.execute("UPDATE ledger SET accounted_credits = ? WHERE id = ?", [accountedCredits.toString(), entry.ledgerId.toString()]);
+  }
+
+  transaction<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> {
+    return this.sql.transaction((tx) => fn(new SqlLedgerStore(tx)));
+  }
+}

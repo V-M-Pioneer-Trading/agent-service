@@ -337,7 +337,34 @@ older than its row.
 
 **Rollback runbook.** The copy tables are inert for the previous image. After reverting this PR and before rolling forward
 again, empty all five (`TRUNCATE TABLE copy_ship, copy_contract, copy_agent, copy_state, copy_difference`, one statement each),
-so that the first reconcile is a first load (no flood of differences) and no stale ship is served.
+so that the first reconcile is a first load (no flood of differences) and no stale ship is served. **Never include `ledger` or
+`ledger_entry`** in that or any truncation: they are not a copy of anything and cannot be rebuilt.
+
+### The money ledger
+
+One entry for every movement of credits (`src/ledger/`, meta#474), written from the answers of our own actions: sales, cargo
+purchases, contract payments on accept and on fulfil, fuel (refuel and the antimatter of a jump), repair, scrap, mounts,
+modules, ship purchases and the chart reward. It asks SpaceTraders nothing. An entry says when, which ship, where, what (good,
+part or ship type, units), the signed amount, the credits after, and the contract. Its class is **work** (sale, cargo
+purchase, contract payment, fuel, chart) or **investment** (ship, mount, module, repair, scrap, and a trade of a `MOUNT_*` or
+`MODULE_*` good). An amount of 0 makes no entry.
+
+A ledger belongs to one agent symbol and headquarters; an answer without both makes no entry. The first movement opens it:
+the balance before that movement is the opening balance, and `counts_since` is when its answer was received. An answer from
+before it makes no entry and is logged: where it and the opener both have the game's time, the earlier time decides; else it
+was received before `counts_since`, or at most 30 s after it while leaving the opening balance and not following from the
+ledger's current one. A transaction that cannot be read costs the entry only, never the copy's update. Nothing is
+backfilled from `transactions`, and no entry is ever changed or deleted. The same answer twice makes one entry. A failed
+ledger write is logged and fails neither the action nor the copy. There is no read route yet.
+
+**Work label.** A caller may say what an action was for, in the headers `X-Work-Kind` and `X-Work-Cycle` (both or neither)
+and optionally `X-Work-Contract`: on `/ships/purchase`, `/ships/{s}/purchase`, `/ships/{s}/sell`, `/contracts/{id}/accept`,
+`/contracts/{id}/fulfill`, and `/copy/apply` (how fleet-service's actions carry it). Each is 1 to 64 printable ASCII
+characters (0x20-0x7E), sent once; HTTP strips spaces at the ends. Anything else is a `400` before the game is asked. The
+strings are stored as sent, never interpreted and never passed to st-gateway. No label means the action was made by hand.
+The CORS headers do not allow them, so a browser on another origin cannot send a label.
+
+A rollback needs nothing for the ledger: the previous image ignores its tables.
 
 ### Tunable values
 
@@ -366,7 +393,7 @@ ever needed to differ between environments.
 
 ## Storage
 
-Three history tables and five copy tables, created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
+Three history tables, five copy tables and two ledger tables, created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
 `information_schema` before widening a column or adding an index, so a boot against an
 up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
 
@@ -378,6 +405,7 @@ up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
 | `copy_ship`, `copy_contract` | `apply`, reconcile | `GET /copy/ships`, `/copy/contracts` (one row per ship or contract: `doc` is the object as written by `stringifyJson`, `position` the game's order) |
 | `copy_agent`, `copy_state` | `apply`, reconcile | `/copy/agent`, `GET /copy` (one row each) |
 | `copy_difference` | reconcile | `GET /copy/differences` |
+| `ledger`, `ledger_entry` | every applied answer that moved credits | no route yet (one ledger per agent and headquarters, one row per movement; kept forever) |
 
 Money columns are `BIGINT`. A late-game agent's credit balance passes `INT`'s ceiling of
 2,147,483,647, at which point MySQL in strict mode rejects the insert and in non-strict mode

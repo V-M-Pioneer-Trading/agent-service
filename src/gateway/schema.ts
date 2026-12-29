@@ -132,7 +132,7 @@ const cooldownSchema = shipSchema.fields.cooldown;
 const mountsSchema = shipSchema.fields.mounts;
 const modulesSchema = shipSchema.fields.modules;
 
-/** What an answer's `transaction` says about its subject: the ship it was for (checked against the path by copy/apply.ts). */
+/** An answer's `transaction`: the ship it was for (checked against the path by copy/apply.ts) and what the ledger records. */
 const transactionOf = struct({ shipSymbol: text });
 
 /** navigate, warp, and `PATCH nav`: the new nav and the fuel. */
@@ -154,6 +154,13 @@ export const deliverPartsSchema = struct({ contract: contractSchema, cargo: carg
 export const contractPartsSchema = struct({ agent: agentSchema, contract: contractSchema });
 /** purchase ship. */
 export const shipyardPartsSchema = struct({ agent: agentSchema, ship: shipSchema });
+
+/**
+ * The members only the ledger reads, decoded apart from the parts above (copy.controller.ts): one that cannot be read costs
+ * the ledger entry and not the copy's update.
+ */
+export const transactionMoneySchema = struct({ transaction: struct({ waypointSymbol: text, tradeSymbol: text, units: int64, totalPrice: int64, timestamp: time }) });
+export const shipyardMoneySchema = struct({ transaction: shipyardTransaction });
 /** install and remove a mount: the ship's whole mount list after, cargo and agent. */
 export const mountPartsSchema = struct({ agent: agentSchema, mounts: mountsSchema, cargo: cargoSchema, transaction: transactionOf });
 /** install and remove a module. */

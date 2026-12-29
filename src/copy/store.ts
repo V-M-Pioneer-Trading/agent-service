@@ -7,8 +7,8 @@
  * decoder, never as a MySQL JSON value. Times are milliseconds since the epoch in the interface and DATETIME(3) in the table.
  */
 
-import type { Sql, SqlRow, SqlValue } from "../db/sql";
-import { instantOfDate, toRfc3339, toSqlTime } from "../db/time";
+import { asText, type Sql, type SqlRow, type SqlValue } from "../db/sql";
+import { fromDatetime, instantOfDate, toDatetime, toRfc3339 } from "../db/time";
 
 export type Kind = "ship" | "contract";
 
@@ -72,11 +72,6 @@ export interface CopyStore {
 }
 
 const TABLES = { ship: { table: "copy_ship", key: "symbol" }, contract: { table: "copy_contract", key: "id" } } as const;
-
-const asText = (v: unknown): string => (typeof v === "string" ? v : Buffer.isBuffer(v) ? v.toString("utf8") : String(v));
-/** DATETIME(3) as MySQL returns it with a UTC session and `dateStrings`: `YYYY-MM-DD HH:MM:SS.mmm`. */
-const fromDatetime = (v: unknown): number => Date.parse(`${asText(v).replace(" ", "T")}Z`);
-const toDatetime = (ms: number): string => toSqlTime(instantOfDate(new Date(ms)));
 
 const rowOf = (r: SqlRow): Row => ({ key: asText(r[0]), position: Number(r[1]), doc: asText(r[2]), answeredAt: fromDatetime(r[3]) });
 

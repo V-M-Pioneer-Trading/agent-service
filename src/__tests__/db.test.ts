@@ -9,7 +9,7 @@ const flat = (s: string): string => s.replace(/\s+/g, " ").trim();
 
 describe("the schema", () => {
   it("has the three history tables, with money in BIGINT and the key columns Go has", () => {
-    expect(SCHEMA).toHaveLength(8);
+    expect(SCHEMA).toHaveLength(10);
     const all = SCHEMA.map(flat).join("\n");
     expect(all).toContain("CREATE TABLE IF NOT EXISTS contracts ( id VARCHAR(64) PRIMARY KEY");
     expect(all).toContain("total_price BIGINT NOT NULL, agent_credits BIGINT NOT NULL, occurred_at TIMESTAMP NOT NULL");
@@ -48,12 +48,14 @@ describe("migrate", () => {
       "CREATE INDEX idx_transactions_occurred ON transactions (occurred_at)",
       flat(INDEX_EXISTS_SQL),
       "CREATE INDEX idx_transactions_ship ON transactions (ship_symbol, occurred_at)",
+      flat(INDEX_EXISTS_SQL),
+      "CREATE INDEX idx_ledger_entry_received ON ledger_entry (ledger_id, received_at)",
     ]);
-    expect(sql.calls.slice(8, 10).map((c) => c.params)).toEqual([
+    expect(sql.calls.slice(10, 12).map((c) => c.params)).toEqual([
       ["transactions", "total_price"],
       ["transactions", "agent_credits"],
     ]);
-    expect(sql.calls[10]?.params).toEqual(["contract_deliveries", "idx_deliveries_contract"]);
+    expect(sql.calls[12]?.params).toEqual(["contract_deliveries", "idx_deliveries_contract"]);
   });
 
   it("a database an earlier version made (INT money): both columns are widened, and before any index is built", async () => {
@@ -70,13 +72,13 @@ describe("migrate", () => {
   });
 
   it("a BIGINT column, a column that is not there, and an index that is: nothing is altered or created", async () => {
-    const sql = database({ "transactions.total_price": "bigint" }, ["idx_deliveries_contract", "idx_transactions_occurred", "idx_transactions_ship"]);
+    const sql = database({ "transactions.total_price": "bigint" }, ["idx_deliveries_contract", "idx_transactions_occurred", "idx_transactions_ship", "idx_ledger_entry_received"]);
     await migrate(sql, () => undefined);
     expect(sql.statements().filter((s) => /^(ALTER|CREATE INDEX)/.test(s))).toEqual([]);
   });
 
   it("only the missing index is created", async () => {
-    const sql = database({}, ["idx_deliveries_contract", "idx_transactions_ship"]);
+    const sql = database({}, ["idx_deliveries_contract", "idx_transactions_ship", "idx_ledger_entry_received"]);
     await migrate(sql, () => undefined);
     expect(sql.statements().filter((s) => s.startsWith("CREATE INDEX"))).toEqual(["CREATE INDEX idx_transactions_occurred ON transactions (occurred_at)"]);
   });

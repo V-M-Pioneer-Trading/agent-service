@@ -29,6 +29,9 @@ export type SqlValue = string | number | Buffer | null;
 /** One row, columns by position; a BIGINT is a string. */
 export type SqlRow = readonly unknown[];
 
+/** A text column as it comes back: a string, or the bytes of a binary collation. */
+export const asText = (v: unknown): string => (typeof v === "string" ? v : Buffer.isBuffer(v) ? v.toString("utf8") : String(v));
+
 export interface Sql {
   /** Runs one statement. Resolves with the rows of a SELECT (none for anything else); rejects with the driver's error. */
   execute(sql: string, params?: readonly SqlValue[]): Promise<SqlRow[]>;

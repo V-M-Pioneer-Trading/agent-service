@@ -1,0 +1,153 @@
+/**
+ * @file The money ledger (meta#474): one entry for every movement of credits, from the answers of our own actions. It asks the
+ * game nothing.
+ *
+ * `record` writes a movement's entry in the ledger of the answer's agent, once, in its own transaction. It never rejects: the
+ * action has happened in the game, and a movement the ledger could not write shows up when the ledger is next compared with the
+ * game. The caller serialises its calls (the copy's mutex): the ledger has one writer and no lock of its own.
+ *
+ * A ledger is opened by the first movement it sees, with the balance before it as its opening balance. An answer that happened
+ * before that one is inside the balance and makes no entry.
+ */
+
+import { createHash } from "node:crypto";
+import { instantOfTime, isZeroTime } from "../db/time";
+import type { UnencodableTime } from "../gateway/json";
+import type { EntryClass, LedgerRow, LedgerStore } from "./store";
+import { ANSWER_WINDOW_MS } from "./window";
+
+export type MovementType = "sale" | "cargo_purchase" | "contract_accept" | "contract_fulfil" | "ship" | "fuel" | "repair" | "scrap" | "mount" | "module" | "chart";
+
+/** What the caller of an action says it was for. Stored as given, never interpreted. */
+export interface Label {
+  readonly kind: string;
+  readonly cycle: string;
+  readonly contract: string | null;
+}
+
+/** One action's answer, as far as it moved credits: facts only. The sign and the class are the ledger's. An empty text or 0 units means the answer has none. */
+export interface Movement {
+  readonly type: MovementType;
+  /** As the game gave it, unsigned. */
+  readonly price: bigint;
+  /** The answer's agent: whose ledger, and the credits after. */
+  readonly agent: { readonly symbol: string; readonly headquarters: string; readonly credits: bigint };
+  readonly shipSymbol: string;
+  readonly waypointSymbol: string;
+  /** The good, part or ship type. */
+  readonly subject: string;
+  readonly units: bigint;
+  /** The contract an accept or fulfil was for. */
+  readonly contractId: string;
+  /** The transaction's time; null where the answer has none. */
+  readonly gameTime: string | UnencodableTime | null;
+}
+
+export interface Recorded extends Movement {
+  /** When the answer was received, never ahead of our clock. */
+  readonly receivedAt: number;
+  /** `receivedAt` as the sender gave it: what tells two answers without a game time apart. */
+  readonly answerStamp: number;
+  /** null: nothing was said, the action was made by hand. */
+  readonly label: Label | null;
+}
+
+const INCOME: ReadonlySet<MovementType> = new Set(["sale", "contract_accept", "contract_fulfil", "scrap", "chart"]);
+const INVESTMENT: ReadonlySet<MovementType> = new Set(["ship", "repair", "scrap", "mount", "module"]);
+
+/** A mount or module bought or sold as cargo is an investment like its installation. */
+function classOf(type: MovementType, subject: string): EntryClass {
+  const tradedPart = (type === "sale" || type === "cargo_purchase") && /^(MOUNT|MODULE)_/.test(subject);
+  return INVESTMENT.has(type) || tradedPart ? "investment" : "work";
+}
+
+/** The game's time in milliseconds, or null when the answer has none. */
+function millisOf(stamp: string | UnencodableTime | null): number | null {
+  if (stamp === null) return null;
+  const instant = instantOfTime(stamp);
+  return isZeroTime(instant) ? null : instant.seconds * 1000 + Math.floor(instant.nanos / 1e6);
+}
+
+/** Accept and fulfil happen once per contract. Everything else is told apart by the ship, the time, the amount and the balance after. */
+function movementKey(m: Recorded, amount: bigint): string {
+  const gameTime = millisOf(m.gameTime) === null ? m.answerStamp : String(m.gameTime);
+  const parts = m.contractId !== "" ? [m.type, m.contractId] : [m.type, m.shipSymbol, gameTime, String(amount), String(m.agent.credits)];
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+
+/**
+ * Whether a movement happened before the one that opened the ledger, and so is inside its opening balance. The game's times
+ * decide when both have one. Else it was received before the ledger counts, or it is an answer that was under way at the
+ * opening: received within the window, left the opening balance, and does not start where the ledger stands.
+ */
+function isBeforeOpening(ledger: LedgerRow, m: Recorded, amount: bigint): boolean {
+  const gameTime = millisOf(m.gameTime);
+  if (gameTime !== null && ledger.openerGameTime !== null) return gameTime < ledger.openerGameTime;
+  if (m.receivedAt < ledger.countsSince) return true;
+  return m.receivedAt - ledger.countsSince <= ANSWER_WINDOW_MS && m.agent.credits === ledger.openingCredits && m.agent.credits - amount !== ledger.accountedCredits;
+}
+
+const orNull = (text: string): string | null => (text === "" ? null : text);
+
+export class Ledger {
+  private readonly store: LedgerStore;
+  private readonly log: (line: string) => void;
+
+  constructor(store: LedgerStore, log: (line: string) => void) {
+    this.store = store;
+    this.log = log;
+  }
+
+  /** Never rejects. */
+  async record(movement: Recorded): Promise<void> {
+    try {
+      await this.write(movement);
+    } catch (err) {
+      this.log(`ledger: failed to record a ${movement.type}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private async write(m: Recorded): Promise<void> {
+    if (m.price === 0n) return;
+    const { symbol, headquarters, credits } = m.agent;
+    if (symbol === "" || headquarters === "") {
+      this.log(`ledger: no entry for a ${m.type}: the answer names no agent or no headquarters`);
+      return;
+    }
+    const amount = INCOME.has(m.type) ? m.price : -m.price;
+    const key = movementKey(m, amount);
+    await this.store.transaction(async (tx) => {
+      let ledger = await tx.newest(symbol, headquarters);
+      if (ledger === null) {
+        ledger = await tx.open({ agentSymbol: symbol, headquarters, countsSince: m.receivedAt, openingCredits: credits - amount, openerGameTime: millisOf(m.gameTime) });
+      } else {
+        if (await tx.has(ledger.id, key)) return;
+        if (isBeforeOpening(ledger, m, amount)) {
+          this.log(`ledger: no entry for a ${m.type}: it happened before the ledger opened`);
+          return;
+        }
+      }
+      await tx.add(
+        {
+          ledgerId: ledger.id,
+          movementKey: key,
+          type: m.type,
+          class: classOf(m.type, m.subject),
+          amount,
+          creditsAfter: credits,
+          occurredAt: millisOf(m.gameTime) ?? m.receivedAt,
+          receivedAt: m.receivedAt,
+          shipSymbol: orNull(m.shipSymbol),
+          waypointSymbol: orNull(m.waypointSymbol),
+          subject: orNull(m.subject),
+          units: m.units === 0n ? null : m.units,
+          contractId: orNull(m.contractId) ?? m.label?.contract ?? null,
+          labelKind: m.label?.kind ?? null,
+          labelCycle: m.label?.cycle ?? null,
+          labelContract: m.label?.contract ?? null,
+        },
+        ledger.accountedCredits + amount,
+      );
+    });
+  }
+}

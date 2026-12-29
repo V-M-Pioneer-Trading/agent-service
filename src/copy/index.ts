@@ -11,6 +11,7 @@
 
 import type { Caller, GatewayClient } from "../gateway/client";
 import { instantOfDate, toRfc3339 } from "../db/time";
+import type { Ledger } from "../ledger";
 import { Applier, type ApplyInput } from "./apply";
 import { Mutex } from "./mutex";
 import { CopyReader } from "./read";
@@ -22,6 +23,8 @@ export const DIFFERENCES_PAGE = 100;
 
 export interface CopyDeps {
   readonly store: CopyStore;
+  /** Where the credits an applied action moved are recorded. */
+  readonly ledger: Ledger;
   readonly gateway: GatewayClient;
   readonly clock?: () => number;
   readonly log?: (line: string) => void;
@@ -53,7 +56,7 @@ export class Copy {
     this.clock = deps.clock ?? Date.now;
     this.startedAt = this.clock();
     this.read = new CopyReader(deps.store);
-    this.applier = new Applier(deps.store, this.mutex, this.clock, deps.log ?? ((line) => { console.error(line); }));
+    this.applier = new Applier(deps.store, deps.ledger, this.mutex, this.clock, deps.log ?? ((line) => { console.error(line); }));
   }
 
   /** Never rejects. */
