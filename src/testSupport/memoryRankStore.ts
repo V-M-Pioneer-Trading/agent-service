@@ -35,3 +35,4 @@ export class MemoryRankStore implements RankStore {
     }
   }
 }
+/* eslint-enable @typescript-eslint/require-await -- end of the in-memory store */
