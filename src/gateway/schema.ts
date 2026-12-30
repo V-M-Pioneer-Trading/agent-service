@@ -88,6 +88,9 @@ export const getMyAgentResponse = struct({ data: agentSchema });
 export const shipsPageSchema = struct({ data: list(shipSchema), meta: paginationMeta });
 export const contractsPageSchema = struct({ data: list(contractSchema), meta: paginationMeta });
 
+/** One page of `GET /agents`: of each agent only what the rank needs. */
+export const agentsPageSchema = struct({ data: list(struct({ symbol: text, credits: int64 })), meta: paginationMeta });
+
 // --- the write routes' results ------------------------------------------------
 
 /** accept-contract and fulfill-contract answer the same shape. */

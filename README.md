@@ -234,6 +234,7 @@ they are not part of the resource API's compatibility surface.
 | POST | `/contracts/{contractId}/deliveries` | write | Internal; called by fleet-service after a successful deliver-contract, forwarding its caller's session (meta#71) |
 | GET | `/contracts/{contractId}/deliveries` | public | Oldest first |
 | GET | `/transactions` | public | Newest first; `shipSymbol`, `type`, `limit` filters |
+| GET | `/rank` | public | Our rank by credits, the number of agents, the first three and the next reset time, stored; `ranking` is null until a walk (at most hourly) has stored it, and after a reset (meta#525) |
 | GET | `/earnings?hours=` | public | The fleet over time: one-hour buckets, newest first, and their total (meta#475) |
 | GET | `/earnings/ships?hours=`, `/earnings/kinds?hours=` | public | Per ship and per kind of work over a window |
 | GET | `/earnings/contracts`, `/earnings/cycle?cycle=` | public | Per contract, and what one cycle label earned and spent |
@@ -447,6 +448,7 @@ up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
 | `copy_ship`, `copy_contract` | `apply`, reconcile | `GET /copy/ships`, `/copy/contracts` (one row per ship or contract: `doc` is the object as written by `stringifyJson`, `position` the game's order) |
 | `copy_agent`, `copy_state` | `apply`, reconcile | `/copy/agent`, `GET /copy` (one row each) |
 | `copy_difference` | reconcile | `GET /copy/differences` |
+| `rank_state` | the hourly rank walk; a reconcile's status read writes the reset date and next reset time | `GET /rank` (one row) |
 | `ledger_cycle` | `POST /earnings/cycles` | the routes read (one row per finished cycle and ledger; kept forever) |
 | `ledger`, `ledger_entry` | every applied answer that moved credits; a reconcile writes `difference` rows and the `checked_*`, `reset_date` and `ended_at` columns | the `/earnings` routes (one ledger per agent and headquarters, one row per movement; kept forever) |
 

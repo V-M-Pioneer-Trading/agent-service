@@ -82,7 +82,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   `reconcile` (single flight; walk at `limit=20` with no page cap, ended by dedupe, a page with nothing new and the total; one transaction, on
   one in-process mutex shared with `apply`). Rows are `doc` LONGTEXT written by `stringifyJson` and read through the decoder, never a JSON
   column. **This service never starts a reconcile by itself** (no boot call, no timer): the contract harness fails on unscripted gateway
-  calls, and the trigger lives in automation-service. The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); no route is `session` since meta#306 retired the live reads (the tier stays in `declaring`). Differences follow spec gate item 5 (`copy/reconcile.ts`
+  calls, and the trigger lives in automation-service. The one game read the service does make by itself is the rank's walk (meta#525, `rank/`). The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); no route is `session` since meta#306 retired the live reads (the tier stays in `declaring`). Differences follow spec gate item 5 (`copy/reconcile.ts`
   `shipFields`, `contractFields`); time-moved values are worked out at read (`copy/read.ts` `shipAt`). The tables are additive; before rolling
   forward after a rollback, truncate all five (README).
 * **The money ledger** (`src/ledger/`, meta#474): one entry per movement of credits. A movement is read off the answer by its
@@ -210,6 +210,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the five `copy_*` tables), `mutex.ts` | `gateway`, `db`, `ledger`, `authStatus` |
 | `src/ledger/` | The money ledger (meta#474): `index.ts` (`Ledger`), `settle.ts` (a read of the game against the movements), `store.ts` (the `ledger`, `ledger_entry` and `ledger_cycle` tables), `earnings.ts` (`Earnings`, the public reads, the cycle report), `routes.ts` (the per-route fold, meta#492) | `db`, `copy/mutex` |
 | `src/http/readQueue.ts` | `ReadQueue`: the limit of a public read of our own database, one at a time, `MAX_WAITING_READS` waiting, else 503 | `copy/mutex` |
+| `src/rank/` | Our rank by credits (meta#525): `index.ts` (`Rank`: hourly walk of `GET /agents`, background lane, only while st-gateway's queues are empty), `store.ts` (the `rank_state` row). `GET /rank` is stored data only | `gateway`, `db` |
 | `src/authStatus.ts` | The universe's reset date from auth-service's public status (2 s, no retry, unknown on any failure); the URL is `AUTH_INTROSPECTION_URL` with `/status` for `/introspect` | stdlib |
 | `src/gateway/` | The only outbound HTTP to st-gateway: `client.ts`, `decode.ts`, `schema.ts`, `json.ts`, `location.ts`, `errors.ts` | stdlib |
 | `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `history.ts` (rows), `time.ts` | `mysql2` |

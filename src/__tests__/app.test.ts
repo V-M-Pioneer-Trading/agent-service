@@ -5,7 +5,7 @@ import type express from "express";
 import { declaring, routePolicy } from "../auth";
 import { GatewayClient } from "../gateway/client";
 import { createApp } from "../server";
-import { createTestApp, noGateway, noCopy, noEarnings, noHistory, stubCentre, TEST_ORIGIN } from "../testSupport/createTestApp";
+import { createTestApp, noGateway, noCopy, noEarnings, noHistory, noRank, stubCentre, TEST_ORIGIN } from "../testSupport/createTestApp";
 
 const CORS = {
   "access-control-allow-origin": TEST_ORIGIN,
@@ -195,7 +195,7 @@ describe("every route is declared, or the service refuses to start", () => {
 
   it("the real routes all have a policy entry (startup succeeds)", () => {
     expect(() => createApp({ corsAllowedOrigin: TEST_ORIGIN, gateway: noGateway,
-        history: noHistory, copy: noCopy, earnings: noEarnings, auth: auth() })).not.toThrow();
+        history: noHistory, copy: noCopy, earnings: noEarnings, rank: noRank, auth: auth() })).not.toThrow();
   });
 
   it("a route with no entry in the policy table refuses startup", () => {
@@ -206,6 +206,7 @@ describe("every route is declared, or the service refuses to start", () => {
         history: noHistory,
         copy: noCopy,
         earnings: noEarnings,
+        rank: noRank,
         auth: auth(),
         registerRoutes: (r) => { (r.get as (p: string, h: unknown) => void)("/api/agent/v1/undeclared", () => undefined); },
       }),
@@ -220,6 +221,7 @@ describe("every route is declared, or the service refuses to start", () => {
         history: noHistory,
         copy: noCopy,
         earnings: noEarnings,
+        rank: noRank,
         auth: auth(),
         registerRoutes: (_registrar, app) => {
           app.get("/sneaky", (_req, res) => res.end());
@@ -237,6 +239,7 @@ describe("every route is declared, or the service refuses to start", () => {
         history: noHistory,
         copy: noCopy,
         earnings: noEarnings,
+        rank: noRank,
           auth: auth(),
           policy: { ...routePolicy, "POST /x": tier },
           registerRoutes: (r) => { (r.post as (p: string, h: unknown) => void)("/x", () => undefined); },

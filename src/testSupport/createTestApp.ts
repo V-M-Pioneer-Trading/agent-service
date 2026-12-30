@@ -11,9 +11,11 @@ import { GatewayClient } from "../gateway/client";
 import type { Verdict } from "../handControl";
 import { Ledger } from "../ledger";
 import { Earnings } from "../ledger/earnings";
+import { Rank } from "../rank";
 import { createApp, type AppDeps } from "../server";
 import { MemoryCopyStore } from "./memoryCopyStore";
 import { MemoryLedgerStore } from "./memoryLedgerStore";
+import { MemoryRankStore } from "./memoryRankStore";
 
 export const TEST_ORIGIN = "https://contract.example.test";
 
@@ -41,6 +43,8 @@ export const noCopy = new Copy({ store: new MemoryCopyStore(), ledger: new Ledge
 
 export const noEarnings = new Earnings({ store: new MemoryLedgerStore(), agent: () => noCopy.read.owner() });
 
+export const noRank = new Rank({ store: new MemoryRankStore(), gateway: noGateway, ourSymbol: () => Promise.resolve(null) });
+
 export function stubCentre(answer: CenterAnswer = { state: "unavailable" }) {
   const asked: string[] = [];
   const introspector: Introspector = {
@@ -64,6 +68,7 @@ export function createTestApp(overrides: Partial<AppDeps> = {}, centre = stubCen
     history: noHistory,
     copy: noCopy,
     earnings: noEarnings,
+    rank: noRank,
     verdictSource: allowAll,
     ...overrides,
   });

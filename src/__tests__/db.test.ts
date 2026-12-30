@@ -9,7 +9,7 @@ const flat = (s: string): string => s.replace(/\s+/g, " ").trim();
 
 describe("the schema", () => {
   it("has the three history tables, with money in BIGINT and the key columns Go has", () => {
-    expect(SCHEMA).toHaveLength(11);
+    expect(SCHEMA).toHaveLength(12);
     const all = SCHEMA.map(flat).join("\n");
     expect(all).toContain("CREATE TABLE IF NOT EXISTS contracts ( id VARCHAR(64) PRIMARY KEY");
     expect(all).toContain("total_price BIGINT NOT NULL, agent_credits BIGINT NOT NULL, occurred_at TIMESTAMP NOT NULL");
@@ -59,11 +59,11 @@ describe("migrate", () => {
       flat(INDEX_EXISTS_SQL),
       "CREATE INDEX idx_ledger_entry_cycle ON ledger_entry (ledger_id, label_cycle)",
     ]);
-    expect(sql.calls.slice(11, 13).map((c) => c.params)).toEqual([
+    expect(sql.calls.slice(12, 14).map((c) => c.params)).toEqual([
       ["transactions", "total_price"],
       ["transactions", "agent_credits"],
     ]);
-    expect(sql.calls[13]?.params).toEqual(["ledger_entry", "route_from"]);
+    expect(sql.calls[14]?.params).toEqual(["ledger_entry", "route_from"]);
   });
 
   it("a database an earlier version made (INT money): both columns are widened, and before any index is built", async () => {

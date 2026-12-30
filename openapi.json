@@ -766,6 +766,79 @@
         "type": "object",
         "additionalProperties": false
       },
+      "RankedAgent": {
+        "properties": {
+          "symbol": {
+            "type": "string"
+          },
+          "credits": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "symbol",
+          "credits"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "Ranking": {
+        "properties": {
+          "rank": {
+            "type": "number",
+            "format": "double",
+            "description": "1 is the richest; equal credits share a rank."
+          },
+          "agents": {
+            "type": "number",
+            "format": "double"
+          },
+          "top": {
+            "items": {
+              "$ref": "#/components/schemas/RankedAgent"
+            },
+            "type": "array",
+            "description": "The first three by credits."
+          },
+          "computedAt": {
+            "type": "string",
+            "description": "When it was worked out, RFC 3339."
+          }
+        },
+        "required": [
+          "rank",
+          "agents",
+          "top",
+          "computedAt"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "AgentRank": {
+        "properties": {
+          "ranking": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Ranking"
+              }
+            ],
+            "nullable": true,
+            "description": "null: not stored yet."
+          },
+          "nextResetAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "The next predicted reset, RFC 3339; null: not known yet."
+          }
+        },
+        "required": [
+          "ranking",
+          "nextResetAt"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
       "Delivery": {
         "description": "One delivery against a contract, as recorded.",
         "properties": {
@@ -2259,6 +2332,49 @@
             }
           }
         }
+      }
+    },
+    "/api/agent/v1/rank": {
+      "get": {
+        "operationId": "GetRank",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRank"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "no verified session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "too many rank reads are waiting (then Retry-After says when to ask again), or auth-service could not be asked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "Our rank by credits, the number of agents and the first three, as last worked out (once an hour at most), and the next\nreset time as the game last predicted it. `ranking` is null while nothing is stored yet: before the first walk and after a\nreset. Equal credits share a rank.",
+        "tags": [
+          "rank"
+        ],
+        "security": [],
+        "parameters": []
       }
     },
     "/api/agent/v1/contracts/{contractId}/deliveries": {
