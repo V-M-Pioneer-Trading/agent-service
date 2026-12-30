@@ -23,14 +23,16 @@ describe("the earnings routes in the spec", () => {
     parameters: { name: string; required: boolean }[];
     responses: Record<string, { description: string }>;
   }
-  const spec = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "openapi.json"), "utf8")) as { paths: Record<string, { get: Operation }> };
-  const earnings = Object.entries(spec.paths).filter(([p]) => p.startsWith("/api/agent/v1/earnings"));
+  const spec = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "openapi.json"), "utf8")) as { paths: Record<string, { get?: Operation }> };
+  // The reads; the report of a finished cycle (a post) waits in no queue.
+  const earnings = Object.entries(spec.paths).flatMap(([p, { get }]) => (p.startsWith("/api/agent/v1/earnings") && get !== undefined ? [get] : []));
 
   it("say that a busy service answers 503 with Retry-After", () => {
-    expect(earnings.map(([, o]) => o.get.responses["503"]?.description.includes("Retry-After"))).toEqual([true, true, true, true, true]);
+    expect(earnings.map((o) => o.responses["503"]?.description.includes("Retry-After"))).toEqual([true, true, true, true, true, true]);
   });
 
-  it("require the cycle", () => {
-    expect(spec.paths["/api/agent/v1/earnings/cycle"]?.get.parameters).toMatchObject([{ name: "cycle", required: true }]);
+  it("require the cycle and the window", () => {
+    expect(spec.paths["/api/agent/v1/earnings/cycle"]?.get?.parameters).toMatchObject([{ name: "cycle", required: true }]);
+    expect(spec.paths["/api/agent/v1/earnings/routes"]?.get?.parameters).toMatchObject([{ name: "window", required: true }]);
   });
 });

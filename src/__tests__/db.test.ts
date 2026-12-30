@@ -9,7 +9,7 @@ const flat = (s: string): string => s.replace(/\s+/g, " ").trim();
 
 describe("the schema", () => {
   it("has the three history tables, with money in BIGINT and the key columns Go has", () => {
-    expect(SCHEMA).toHaveLength(10);
+    expect(SCHEMA).toHaveLength(11);
     const all = SCHEMA.map(flat).join("\n");
     expect(all).toContain("CREATE TABLE IF NOT EXISTS contracts ( id VARCHAR(64) PRIMARY KEY");
     expect(all).toContain("total_price BIGINT NOT NULL, agent_credits BIGINT NOT NULL, occurred_at TIMESTAMP NOT NULL");
@@ -42,6 +42,12 @@ describe("migrate", () => {
       ...SCHEMA.map(flat),
       flat(COLUMN_TYPE_SQL),
       flat(COLUMN_TYPE_SQL),
+      flat(COLUMN_TYPE_SQL),
+      "ALTER TABLE ledger_entry ADD COLUMN route_from VARCHAR(64) COLLATE utf8mb4_bin NULL",
+      flat(COLUMN_TYPE_SQL),
+      "ALTER TABLE ledger_entry ADD COLUMN route_to VARCHAR(64) COLLATE utf8mb4_bin NULL",
+      flat(COLUMN_TYPE_SQL),
+      "ALTER TABLE ledger_entry ADD COLUMN route_good VARCHAR(64) COLLATE utf8mb4_bin NULL",
       flat(INDEX_EXISTS_SQL),
       "CREATE INDEX idx_deliveries_contract ON contract_deliveries (contract_id, delivered_at)",
       flat(INDEX_EXISTS_SQL),
@@ -50,12 +56,14 @@ describe("migrate", () => {
       "CREATE INDEX idx_transactions_ship ON transactions (ship_symbol, occurred_at)",
       flat(INDEX_EXISTS_SQL),
       "CREATE INDEX idx_ledger_entry_received ON ledger_entry (ledger_id, received_at)",
+      flat(INDEX_EXISTS_SQL),
+      "CREATE INDEX idx_ledger_entry_cycle ON ledger_entry (ledger_id, label_cycle)",
     ]);
-    expect(sql.calls.slice(10, 12).map((c) => c.params)).toEqual([
+    expect(sql.calls.slice(11, 13).map((c) => c.params)).toEqual([
       ["transactions", "total_price"],
       ["transactions", "agent_credits"],
     ]);
-    expect(sql.calls[12]?.params).toEqual(["contract_deliveries", "idx_deliveries_contract"]);
+    expect(sql.calls[13]?.params).toEqual(["ledger_entry", "route_from"]);
   });
 
   it("a database an earlier version made (INT money): both columns are widened, and before any index is built", async () => {
@@ -72,13 +80,14 @@ describe("migrate", () => {
   });
 
   it("a BIGINT column, a column that is not there, and an index that is: nothing is altered or created", async () => {
-    const sql = database({ "transactions.total_price": "bigint" }, ["idx_deliveries_contract", "idx_transactions_occurred", "idx_transactions_ship", "idx_ledger_entry_received"]);
+    const types = { "transactions.total_price": "bigint", "ledger_entry.route_from": "varchar", "ledger_entry.route_to": "varchar", "ledger_entry.route_good": "varchar" };
+    const sql = database(types, ["idx_deliveries_contract", "idx_transactions_occurred", "idx_transactions_ship", "idx_ledger_entry_received", "idx_ledger_entry_cycle"]);
     await migrate(sql, () => undefined);
     expect(sql.statements().filter((s) => /^(ALTER|CREATE INDEX)/.test(s))).toEqual([]);
   });
 
   it("only the missing index is created", async () => {
-    const sql = database({}, ["idx_deliveries_contract", "idx_transactions_ship", "idx_ledger_entry_received"]);
+    const sql = database({}, ["idx_deliveries_contract", "idx_transactions_ship", "idx_ledger_entry_received", "idx_ledger_entry_cycle"]);
     await migrate(sql, () => undefined);
     expect(sql.statements().filter((s) => s.startsWith("CREATE INDEX"))).toEqual(["CREATE INDEX idx_transactions_occurred ON transactions (occurred_at)"]);
   });

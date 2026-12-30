@@ -66,6 +66,9 @@ export interface EntryRow {
   readonly labelKind: string | null;
   readonly labelCycle: string | null;
   readonly labelContract: string | null;
+  readonly routeFrom: string | null;
+  readonly routeTo: string | null;
+  readonly routeGood: string | null;
 }
 
 /** Entries received from `from` and before `to`. */
@@ -102,7 +105,42 @@ export interface SumRow {
   readonly lastAt: number;
 }
 
+/** What the routes read needs of a work entry. */
+export interface RouteEntry {
+  /** Its place in the order the entries were added. */
+  readonly id: number;
+  readonly amount: bigint;
+  readonly receivedAt: number;
+  /** The good of a sale; null for every other entry. */
+  readonly sold: string | null;
+  readonly kind: string | null;
+  readonly cycle: string | null;
+  readonly from: string | null;
+  readonly to: string | null;
+  readonly good: string | null;
+}
+
+/** A finished work cycle, as it was reported. */
+export interface RouteCycle {
+  readonly cycle: string;
+  readonly kind: string;
+  readonly from: string | null;
+  readonly to: string | null;
+  readonly good: string | null;
+  readonly startedAt: number;
+  readonly finishedAt: number;
+}
+
 export interface LedgerStore {
+  /**
+   * One ledger's work entries received in `range`, and every work entry of a cycle label that has one received in it or
+   * finished in it; null is all of them.
+   */
+  routeEntries(ledgerId: bigint, range: TimeRange | null): Promise<RouteEntry[]>;
+  /** The finished cycles of the cycle labels `routeEntries` of the same range looks at; null is all of them. */
+  routeCycles(ledgerId: bigint, range: TimeRange | null): Promise<RouteCycle[]>;
+  /** Adds a finished cycle; a cycle label its ledger already has stays as it is. */
+  addCycle(ledgerId: bigint, cycle: RouteCycle): Promise<void>;
   /** The sums of one ledger's entries, one row per window, key, type, class and who that has any. */
   sums(query: SumQuery): Promise<SumRow[]>;
   /** When the labelled entry added first, in any ledger, was received; null while there is none. */
@@ -130,9 +168,24 @@ export interface LedgerStore {
 
 const LEDGER_COLUMNS = "id, agent_symbol, headquarters, reset_date, counts_since, opening_credits, accounted_credits, checked_sent_at, checked_received_at, checked_credits, ended_at, opener_game_time";
 const ENTRY_COLUMNS =
-  "ledger_id, movement_key, type, class, amount, credits_after, occurred_at, received_at, ship_symbol, waypoint_symbol, subject, units, contract_id, label_kind, label_cycle, label_contract";
+  "ledger_id, movement_key, type, class, amount, credits_after, occurred_at, received_at, ship_symbol, waypoint_symbol, subject, units, contract_id, label_kind, label_cycle, label_contract, route_from, route_to, route_good";
 
 const KEY_COLUMNS: Readonly<Record<SumKey, string>> = { none: "NULL", ship: "ship_symbol", kind: "label_kind", contract: "contract_id" };
+
+const ROUTE_COLUMNS = ["id", "amount", "received_at", "type", "label_kind", "label_cycle", "route_from", "route_to", "route_good"];
+/**
+ * The routes read's select list. It is the longest read (a week is 35,000 rows), so the time comes as milliseconds (the session
+ * is UTC) and only a sale's good comes at all: cheaper to send and to read than the column texts.
+ */
+const routeColumns = (alias: string): string =>
+  ROUTE_COLUMNS.map((c) => {
+    if (c === "received_at") return `CAST(UNIX_TIMESTAMP(${alias}received_at) * 1000 AS SIGNED)`;
+    return c === "type" ? `IF(${alias}type = 'sale', ${alias}subject, NULL)` : `${alias}${c}`;
+  }).join(", ");
+/** The cycle labels with a work entry received in a range, or finished in it: ledger, from, to, twice over. */
+const CYCLES_OF_A_RANGE =
+  "WITH cycles AS (SELECT label_cycle AS c FROM ledger_entry WHERE ledger_id = ? AND received_at >= ? AND received_at < ? AND class = 'work' AND label_cycle IS NOT NULL" +
+  " UNION SELECT cycle FROM ledger_cycle WHERE ledger_id = ? AND finished_at >= ? AND finished_at < ?)";
 
 const textOrNull = (v: unknown): string | null => (v === null ? null : asText(v));
 const big = (v: unknown): bigint => BigInt(asText(v));
@@ -172,6 +225,31 @@ const entryOf = (r: SqlRow): EntryRow => ({
   labelKind: textOrNull(r[13]),
   labelCycle: textOrNull(r[14]),
   labelContract: textOrNull(r[15]),
+  routeFrom: textOrNull(r[16]),
+  routeTo: textOrNull(r[17]),
+  routeGood: textOrNull(r[18]),
+});
+
+const routeEntryOf = (r: SqlRow): RouteEntry => ({
+  id: Number(r[0]),
+  amount: big(r[1]),
+  receivedAt: Number(r[2]),
+  sold: textOrNull(r[3]),
+  kind: textOrNull(r[4]),
+  cycle: textOrNull(r[5]),
+  from: textOrNull(r[6]),
+  to: textOrNull(r[7]),
+  good: textOrNull(r[8]),
+});
+
+const routeCycleOf = (r: SqlRow): RouteCycle => ({
+  cycle: asText(r[0]),
+  kind: asText(r[1]),
+  from: textOrNull(r[2]),
+  to: textOrNull(r[3]),
+  good: textOrNull(r[4]),
+  startedAt: fromDatetime(r[5]),
+  finishedAt: fromDatetime(r[6]),
 });
 
 export class SqlLedgerStore implements LedgerStore {
@@ -209,6 +287,33 @@ export class SqlLedgerStore implements LedgerStore {
       firstAt: fromDatetime(r[6]),
       lastAt: fromDatetime(r[7]),
     }));
+  }
+
+  async routeEntries(ledgerId: bigint, range: TimeRange | null): Promise<RouteEntry[]> {
+    const id = ledgerId.toString();
+    if (range === null) return (await this.sql.execute(`SELECT ${routeColumns("")} FROM ledger_entry WHERE ledger_id = ? AND class = 'work'`, [id])).map(routeEntryOf);
+    const [from, to] = [toDatetime(range.from), toDatetime(range.to)];
+    // The entries of those cycles by their label, then the entries in the range that have none: each once.
+    const text =
+      `${CYCLES_OF_A_RANGE} SELECT ${routeColumns("e.")} FROM cycles JOIN ledger_entry e ON e.ledger_id = ? AND e.label_cycle = cycles.c WHERE e.class = 'work'` +
+      ` UNION ALL SELECT ${routeColumns("")} FROM ledger_entry WHERE ledger_id = ? AND received_at >= ? AND received_at < ? AND class = 'work' AND label_cycle IS NULL`;
+    return (await this.sql.execute(text, [id, from, to, id, from, to, id, id, from, to])).map(routeEntryOf);
+  }
+
+  async routeCycles(ledgerId: bigint, range: TimeRange | null): Promise<RouteCycle[]> {
+    const id = ledgerId.toString();
+    const columns = "cycle, kind, route_from, route_to, route_good, started_at, finished_at";
+    if (range === null) return (await this.sql.execute(`SELECT ${columns} FROM ledger_cycle WHERE ledger_id = ?`, [id])).map(routeCycleOf);
+    const [from, to] = [toDatetime(range.from), toDatetime(range.to)];
+    const text = `${CYCLES_OF_A_RANGE} SELECT ${columns} FROM cycles JOIN ledger_cycle f ON f.ledger_id = ? AND f.cycle = cycles.c`;
+    return (await this.sql.execute(text, [id, from, to, id, from, to, id])).map(routeCycleOf);
+  }
+
+  async addCycle(ledgerId: bigint, c: RouteCycle): Promise<void> {
+    await this.sql.execute(
+      "INSERT INTO ledger_cycle (ledger_id, cycle, kind, route_from, route_to, route_good, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE id = id",
+      [ledgerId.toString(), c.cycle, c.kind, c.from, c.to, c.good, toDatetime(c.startedAt), toDatetime(c.finishedAt)],
+    );
   }
 
   async firstLabelledAt(): Promise<number | null> {
@@ -262,7 +367,7 @@ export class SqlLedgerStore implements LedgerStore {
   }
 
   async add(entry: EntryRow, accountedCredits: bigint): Promise<void> {
-    await this.sql.execute(`INSERT INTO ledger_entry (${ENTRY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+    await this.sql.execute(`INSERT INTO ledger_entry (${ENTRY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
       entry.ledgerId.toString(),
       entry.movementKey,
       entry.type,
@@ -279,6 +384,9 @@ export class SqlLedgerStore implements LedgerStore {
       entry.labelKind,
       entry.labelCycle,
       entry.labelContract,
+      entry.routeFrom,
+      entry.routeTo,
+      entry.routeGood,
     ]);
     await this.sql.execute("UPDATE ledger SET accounted_credits = ? WHERE id = ?", [accountedCredits.toString(), entry.ledgerId.toString()]);
   }

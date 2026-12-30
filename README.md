@@ -237,6 +237,8 @@ they are not part of the resource API's compatibility surface.
 | GET | `/earnings?hours=` | public | The fleet over time: one-hour buckets, newest first, and their total (meta#475) |
 | GET | `/earnings/ships?hours=`, `/earnings/kinds?hours=` | public | Per ship and per kind of work over a window |
 | GET | `/earnings/contracts`, `/earnings/cycle?cycle=` | public | Per contract, and what one cycle label earned and spent |
+| GET | `/earnings/routes?window=1h\|6h\|reset` | public | Per route: money, finished cycles and their average time, in steps (meta#492) |
+| POST | `/earnings/cycles` | `fleet:control` | Report of a finished work cycle: label and route headers, body `startedAt` |
 | GET | `/copy` | public | How the stored copy stands: `{ lastReconciledAt, reconciling, startedAt, latestDifferenceId }` |
 | GET | `/copy/agent`, `/copy/ships`, `/copy/ships/{shipSymbol}`, `/copy/contracts` | public | The stored copy (`Agent`, `Ship`, `Contract`), never a call to the game; 503 + `Retry-After: 10` before the first reconcile |
 | GET | `/copy/differences?after=<id>` | public | What reconciles found different, id ascending, at most 100 |
@@ -341,7 +343,7 @@ older than its row; the stored agent's credits alone still follow a balance the 
 **Rollback runbook.** The copy tables are inert for the previous image. After reverting this PR and before rolling forward
 again, empty all five (`TRUNCATE TABLE copy_ship, copy_contract, copy_agent, copy_state, copy_difference`, one statement each),
 so that the first reconcile is a first load (no flood of differences) and no stale ship is served. **Never include `ledger` or
-`ledger_entry`** in that or any truncation: they are not a copy of anything and cannot be rebuilt.
+`ledger_entry` or `ledger_cycle`** in that or any truncation: they are not a copy of anything and cannot be rebuilt.
 
 ### The money ledger
 
@@ -361,7 +363,8 @@ backfilled from `transactions`, and no entry is ever changed or deleted. The sam
 ledger write is logged and fails neither the action nor the copy. The `/earnings` routes read it (below).
 
 **Work label.** A caller may say what an action was for, in the headers `X-Work-Kind` and `X-Work-Cycle` (both or neither)
-and optionally `X-Work-Contract`: on `/ships/purchase`, `/ships/{s}/purchase`, `/ships/{s}/sell`, `/contracts/{id}/accept`,
+and optionally `X-Work-Contract`, and the route of the work in `X-Work-From`, `X-Work-To` and `X-Work-Good` (meta#492, each
+optional on its own, only with kind and cycle): on `/ships/purchase`, `/ships/{s}/purchase`, `/ships/{s}/sell`, `/contracts/{id}/accept`,
 `/contracts/{id}/fulfill`, and `/copy/apply` (how fleet-service's actions carry it). Each is 1 to 64 printable ASCII
 characters (0x20-0x7E), sent once; HTTP strips spaces at the ends. Anything else is a `400` before the game is asked. The
 strings are stored as sent, never interpreted and never passed to st-gateway. No label means the action was made by hand.
@@ -384,6 +387,13 @@ counts. Unlabelled money is `byHand` from the first labelled entry on (`labelled
 6 for ships and kinds; an empty `hours=` takes the default); anything else is a `400`. A contract's `spent` and `net` are `null` unless its accept is in the
 ledger and labelled, and its fulfil, if there is one, labelled too. The reads run one at a time, so they cannot take the
 connections the trades need; at most 20 wait, and one more is a `503` with `Retry-After`.
+
+**Earnings per route** (meta#492). `GET /earnings/routes?window=1h|6h|reset` answers one row per route `(kind, from, to,
+good)` plus `not-named` (per kind), `by-hand` and `unattributed`; their `net` adds up to the total's. A cycle's entries are all
+in one route: one that names where it goes, then the one that took in most, then the one named last. `stepNet` and
+`stepNetPerHour` hold one number per step (5 min, 30 min or 1 h, newest first). Cycles and their average time come from
+`POST /earnings/cycles` (`{"startedAt": …}` with the label and route headers, `204`, also when nothing is stored: already
+known, no running ledger, or begun before it counted). Callers of one window share one read.
 
 A rollback needs nothing for the ledger: the previous image ignores its tables. What it handled meanwhile shows up as one
 difference.
@@ -432,6 +442,7 @@ up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
 | `copy_ship`, `copy_contract` | `apply`, reconcile | `GET /copy/ships`, `/copy/contracts` (one row per ship or contract: `doc` is the object as written by `stringifyJson`, `position` the game's order) |
 | `copy_agent`, `copy_state` | `apply`, reconcile | `/copy/agent`, `GET /copy` (one row each) |
 | `copy_difference` | reconcile | `GET /copy/differences` |
+| `ledger_cycle` | `POST /earnings/cycles` | the routes read (one row per finished cycle and ledger; kept forever) |
 | `ledger`, `ledger_entry` | every applied answer that moved credits; a reconcile writes `difference` rows and the `checked_*`, `reset_date` and `ended_at` columns | the `/earnings` routes (one ledger per agent and headquarters, one row per movement; kept forever) |
 
 Money columns are `BIGINT`. A late-game agent's credit balance passes `INT`'s ceiling of

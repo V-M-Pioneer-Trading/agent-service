@@ -1,10 +1,14 @@
-import { Controller, Get, Query, Request, Response, Route, Tags } from "@tsoa/runtime";
-import type { Request as ExpressRequest } from "express";
+import { Body, Controller, Get, Header, Post, Query, Request, Response, Route, SuccessResponse, Tags } from "@tsoa/runtime";
+import type { Request as ExpressRequest, Response as ExpressResponse } from "express";
+import { struct, time } from "../gateway/decode";
+import { decodeBody } from "../http/body";
 import { TextAnswer } from "../http/json";
-import { isLabelValue } from "../http/label";
+import { isLabelValue, readLabel } from "../http/label";
+import { instantOfTime } from "../db/time";
 import { atoi, Query as GoQuery, rawQueryOf } from "../http/query";
 import { MAX_HOURS } from "../ledger/earnings";
-import type { ContractsEarnings, CycleEarnings, FleetEarnings, KindsEarnings, ShipsEarnings } from "./models";
+import { isRoutesWindow } from "../ledger/routes";
+import type { ContractsEarnings, CycleEarnings, CycleReportRequest, FleetEarnings, KindsEarnings, RoutesEarnings, ShipsEarnings } from "./models";
 import { answer, earningsOf, goneOf } from "./support";
 
 /** `hours` of the query: missing or empty is `fallback`. */
@@ -15,6 +19,8 @@ function hoursOf(req: ExpressRequest, fallback: number): number {
   if (hours === null || hours < 1n || hours > BigInt(MAX_HOURS)) throw new TextAnswer(400, `hours must be a whole number from 1 to ${String(MAX_HOURS)}`);
   return Number(hours);
 }
+
+const cycleReportSchema = struct({ startedAt: time });
 
 /**
  * What was earned, from the money ledger. Stored data only: no call to the game.
@@ -79,6 +85,43 @@ export class EarningsController extends Controller {
   @Get("earnings/contracts")
   public async getContractEarnings(@Request() req: ExpressRequest): Promise<ContractsEarnings> {
     return await answer<ContractsEarnings>(req, await earningsOf(req).contracts(goneOf(req)));
+  }
+
+  /**
+   * Earnings per route over a window: `1h` (steps of 5 min), `6h` (30 min) or `reset`, every entry of the current ledger
+   * (1 h, the oldest step shorter). A route is kind, from, to and good as the work label named them; a cycle's entries are all
+   * in one route. `not-named` (per kind), `by-hand` and `unattributed` hold the rest, so the rows' `net` adds up to the total's.
+   * `netPerHour` is over the counted time. Callers of one window share one read.
+   * @param _window `1h`, `6h` or `reset`
+   */
+  @Tags("earnings")
+  @Response<string>(400, "window is not 1h, 6h or reset")
+  @Get("earnings/routes")
+  public async getRouteEarnings(@Request() req: ExpressRequest, @Query("window") _window?: string): Promise<RoutesEarnings> {
+    const window = new GoQuery(rawQueryOf(req.url)).get("window").toString("latin1");
+    if (!isRoutesWindow(window)) throw new TextAnswer(400, "window must be 1h, 6h or reset");
+    return await answer<RoutesEarnings>(req, await earningsOf(req).routes(window, goneOf(req)));
+  }
+
+  /**
+   * A finished work cycle: when it began, and in the `X-Work-*` headers its label and route (`X-Work-Kind` and `X-Work-Cycle`,
+   * and at least one of `X-Work-From`, `X-Work-To`, `X-Work-Good`). Its finish is the moment this is received. 204 also when
+   * nothing is stored: the cycle is known already, there is no running ledger, or it began before that ledger counted. A start
+   * ahead of our clock is taken as now. Stored data only: no call to the game, no ledger entry.
+   */
+  @Tags("earnings")
+  @SuccessResponse(204, "taken")
+  @Response<string>(400, "no label or route, an invalid header, or startedAt is not RFC 3339")
+  @Response<string>(403, "session lacks fleet:control")
+  @Post("earnings/cycles")
+  public async reportCycle(@Request() req: ExpressRequest, @Body() _report?: CycleReportRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string, @Header("X-Work-From") _workFrom?: string, @Header("X-Work-To") _workTo?: string, @Header("X-Work-Good") _workGood?: string): Promise<void> {
+    const label = readLabel(req);
+    if (label === null || (label.from === null && label.to === null && label.good === null)) throw new TextAnswer(400, "a cycle report needs the work label and its route");
+    const { startedAt } = await decodeBody(req, cycleReportSchema);
+    const started = instantOfTime(startedAt);
+    if (started.seconds < 0) throw new TextAnswer(400, "startedAt is required, RFC 3339");
+    await earningsOf(req).report(label, started.seconds * 1000 + Math.floor(started.nanos / 1e6));
+    (req.res as ExpressResponse).status(204).end();
   }
 
   /**

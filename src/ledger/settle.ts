@@ -80,6 +80,9 @@ export async function settle(tx: LedgerStore, ledger: LedgerRow, read: CheckedRe
       labelKind: null,
       labelCycle: null,
       labelContract: null,
+      routeFrom: null,
+      routeTo: null,
+      routeGood: null,
     },
     ledger.accountedCredits + amount,
   );

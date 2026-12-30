@@ -95,7 +95,9 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   logged. The members only the ledger reads are decoded apart (`Action.money`): one that cannot be read leaves no entry, and
   the copy is updated all the same.
   `accounted_credits` is opening plus the sum of the entries, set in the entry's transaction. The work label (`http/label.ts`, headers `X-Work-Kind`, `X-Work-Cycle`,
-  `X-Work-Contract`) is read by the handlers before the hand-control gate and the game call, and never goes to st-gateway.
+  `X-Work-Contract`, and the route of the work in `X-Work-From`, `X-Work-To`, `X-Work-Good` (meta#492, each optional on its own,
+  only with kind and cycle)) is read by the handlers before the hand-control gate and the game call, and never goes to st-gateway.
+  The route is stored on the entry (`route_from`, `route_to`, `route_good`), added by `ADDED_COLUMNS`, nullable.
 * **The ledger against the game** (meta#474). A reconcile asks `authStatus.ts` for the universe's reset date after its walk and
   before the mutex, then, after `settle` and under the same mutex hold, calls `Ledger.compare` with the agent it read. It works
   on the ledger of the read's agent symbol and headquarters that has not ended, never on the newest one. A date later than a
@@ -108,7 +110,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   only a row with the same headquarters. Two things confirm the accounted balance: a movement received in the last 30 s that
   left it and did not happen before this answer, or the last read, when this answer's settlement placed every movement. A read
   that does not contain the ledger's opening movement is not compared.
-* **Earnings** (`ledger/earnings.ts`, meta#475): five public reads under `/earnings`, stored data only. Only the current ledger is
+* **Earnings** (`ledger/earnings.ts`, meta#475, meta#492): six public reads under `/earnings`, stored data only. Only the current ledger is
   read (the stored agent's, not ended). Terms: a window is **covered** when that ledger counted from its start; uncovered money
   with no entry is null, not 0. Earnings are class `work`; `investment` stands beside them. **Unattributed** is unlabelled work from
   before the first labelled entry in any ledger (`labelledSince`), `byHand` from it on. **Unexplained** is the sum of the
@@ -118,8 +120,19 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   the same statement of 24 hour windows, so there is one text to prepare. One earnings read runs at a time (its own `Mutex`), so
   visitors cannot take the pool from the trades; `MAX_WAITING_READS` wait and one more is a 503, and a waiting read whose caller
   left is dropped. Inside its transaction only `tx` is used (a second connection there can lock
-  the pool for good). No new index: the cycle and contract reads read one ledger; the first caller that polls the cycle read adds
-  `(ledger_id, label_cycle)`.
+  the pool for good). Indexes: `(ledger_id, received_at)`, and `(ledger_id, label_cycle)` for the routes read and the cycle read.
+* **Earnings per route** (`ledger/routes.ts`, meta#492): `GET /earnings/routes?window=1h|6h|reset`. A route is
+  `(kind, from, to, good)`, exact text. A cycle is never split: `routeOfCycle` picks one route from all its entries and its
+  report (names `to` before none, then most income, then named last) and never looks at the kind. The rest is `not-named` (per
+  kind), `by-hand`, `unattributed`. Rows and total come from one pass over one list, so they add up. Here the rows go to Node
+  and are folded there, not summed in SQL (one statement was six times slower on a week, and the rule stays in one place).
+  Callers of one window share the read that waits or runs, so at most three are queued.
+  **Finished cycles** (`POST /earnings/cycles`, `fleet:control`, body `startedAt`, the label and route in the same headers): one
+  row in `ledger_cycle` per cycle and ledger, the finish being when it was received, the first report kept. It asks nobody,
+  writes no entry and takes neither the copy's mutex nor the earnings queue. 204 and nothing stored without a running ledger,
+  or when it began before `counts_since`.
+  Known limits: a lost report only undercounts; a task that survives a universe reset can still spend under its old route, and
+  that money stays in that row; `reset` grows by 168 steps a week if a reset is never noticed.
 * **Known limits of the ledger.** All but the reset ones are repaired by the next reconcile that starts after the answers are in.
   - An answer lost and another one late over the same read, or movements whose amounts bring the balance back exactly, cannot
     always be placed: usually nothing is written until the next reconcile. If a missing answer makes a wrong place look right,
@@ -193,7 +206,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/controllers/support.ts`, `models.ts` | Answer writers, path-symbol helpers; the spec's view of the shapes | `http`, `gateway` |
 | `src/handControl.ts` | The autopilot gate: `requireHandControl(req, ship)`, `createFetchVerdict`, the 409/503 refusal (answered as JSON by the app error handler). Called by every route that acts on one ship, after body validation and before the gateway | `clerk-client` (`kindOf`), `http/muxCompat` |
 | `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the five `copy_*` tables), `mutex.ts` | `gateway`, `db`, `ledger`, `authStatus` |
-| `src/ledger/` | The money ledger (meta#474): `index.ts` (`Ledger`), `settle.ts` (a read of the game against the movements), `store.ts` (the `ledger` and `ledger_entry` tables), `earnings.ts` (`Earnings`, the public reads) | `db`, `copy/mutex` |
+| `src/ledger/` | The money ledger (meta#474): `index.ts` (`Ledger`), `settle.ts` (a read of the game against the movements), `store.ts` (the `ledger`, `ledger_entry` and `ledger_cycle` tables), `earnings.ts` (`Earnings`, the public reads, the cycle report), `routes.ts` (the per-route fold, meta#492) | `db`, `copy/mutex` |
 | `src/authStatus.ts` | The universe's reset date from auth-service's public status (2 s, no retry, unknown on any failure); the URL is `AUTH_INTROSPECTION_URL` with `/status` for `/introspect` | stdlib |
 | `src/gateway/` | The only outbound HTTP to st-gateway: `client.ts`, `decode.ts`, `schema.ts`, `json.ts`, `location.ts`, `errors.ts` | stdlib |
 | `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `history.ts` (rows), `time.ts` | `mysql2` |
@@ -280,9 +293,9 @@ Changing any of these breaks a known consumer.
 | `POST /contracts/{id}/deliveries` request body | fleet-service | `{shipSymbol, tradeSymbol, units}`; needs `fleet:control` since meta#71 |
 | `AUTH_INTROSPECTION_URL`, `AUTH_INTROSPECTION_SECRET`, `X-Introspection-Secret` | infrastructure `agent-service/main.tf`, meta compose, auth-service | Names fixed by `meta/fixtures/introspection.json` |
 | The five auth sentences and their statuses | command-interface, automation-service's classifier | clerk-client's messages |
-| The MySQL schema | the previous (Go) image, for a rollback | See invariant 7; the `copy_*` and ledger tables are additive and inert for it |
-| `X-Work-Kind`, `X-Work-Cycle`, `X-Work-Contract` | fleet-service (on `/copy/apply`), automation-service | 1-64 printable ASCII; stored byte for byte |
-| `/api/agent/v1/earnings*` routes | command-interface, automation-service | Public; null means unknown, never 0 (meta#475) |
+| The MySQL schema | the previous (Go) image, for a rollback | See invariant 7; the `copy_*` and ledger tables are additive and inert for it, and the route columns are nullable |
+| `X-Work-Kind`, `X-Work-Cycle`, `X-Work-Contract`, `X-Work-From`, `X-Work-To`, `X-Work-Good` | fleet-service (on `/copy/apply`), automation-service | 1-64 printable ASCII; stored byte for byte |
+| `/api/agent/v1/earnings*` routes | command-interface, automation-service | Reads public, the cycle report `fleet:control`; null means unknown, never 0 (meta#475) |
 | `/api/agent/v1/copy/*` routes | automation-service (check loop, anomalies, reads), fleet-service (`/copy/apply`, cooldown, cargo), command-interface | Shapes of `Agent`, `Ship`, `Contract` as the live reads; a difference's `fields` names are fixed |
 
 ## Domain and upstream facts
@@ -314,7 +327,7 @@ Changing any of these breaks a known consumer.
 | Config, DB, persistence | `config.test.ts`, `db.test.ts`, `sql.test.ts`, `persistence.test.ts` | `FakeSql` |
 | Connections | `connections.test.ts` | real sockets |
 | Real MySQL | `mysql.integration.test.ts`, `copy.integration.test.ts` | run when `TEST_MYSQL_HOST` is set (`TEST_MYSQL_PORT` too) |
-| The money ledger | `ledger.test.ts` (memory store), `earnings.test.ts` (the fleet read's statement text, the earnings routes in the spec), `ledger.integration.test.ts` (MySQL, database `<TEST_MYSQL_DATABASE>-ledger`): the same scenarios, `testSupport/ledgerScenarios.ts` | supertest, `fakeGame.ts`, entries read through the ledger store |
+| The money ledger and earnings per route | `ledger.test.ts` (memory store), `earnings.test.ts` (the fleet read's statement text, the earnings routes in the spec), `ledger.integration.test.ts` (MySQL, database `<TEST_MYSQL_DATABASE>-ledger`): the same scenarios, `testSupport/ledgerScenarios.ts` | supertest, `fakeGame.ts`, entries read through the ledger store |
 | The stored copy | `copy.test.ts` (memory store), `copy.integration.test.ts` (MySQL): the same scenarios, `testSupport/copyScenarios.ts` | supertest, `testSupport/fakeGame.ts` (a counting fake st-gateway), a fake clock |
 | Tooling | `dependencies.test.ts`, `runContract.test.ts` | the dependency checker and the contract judge, pure |
 | Black box | `contract/`, via `scripts/run-contract.cjs` | the built image or process, MySQL, stubs it plays itself |
