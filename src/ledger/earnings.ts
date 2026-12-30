@@ -113,7 +113,6 @@ export interface EarningsDeps {
   readonly clock?: () => number;
 }
 
-
 /** What one read sees: the current ledger, and since when labels are in use. */
 interface View {
   readonly ledger: LedgerRow | null;
