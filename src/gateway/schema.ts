@@ -155,6 +155,10 @@ export const tradePartsSchema = struct({ agent: agentSchema, cargo: cargoSchema,
 export const deliverPartsSchema = struct({ contract: contractSchema, cargo: cargoSchema });
 /** accept and fulfil. */
 export const contractPartsSchema = struct({ agent: agentSchema, contract: contractSchema });
+/** construction supply: the site after (only its waypoint is read) and the ship's cargo. */
+export const constructionSupplyPartsSchema = struct({ construction: struct({ symbol: text }), cargo: cargoSchema });
+/** construction supply's request body: the game's own, with the ship. */
+export const constructionSupplyRequestSchema = struct({ shipSymbol: text });
 /** purchase ship. */
 export const shipyardPartsSchema = struct({ agent: agentSchema, ship: shipSchema });
 

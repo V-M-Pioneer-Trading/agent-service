@@ -80,7 +80,8 @@ async function harness(make: () => Promise<StoreHandle>) {
   const clock = (): number => ++time.now;
   const gateway = new GatewayClient(`${url}/proxy`);
   const log: string[] = [];
-  const copy = new Copy({ store, ledger: new Ledger(new MemoryLedgerStore(), (l) => void log.push(l)), gateway, clock, log: (l) => void log.push(l) });
+  const ledgerStore = new MemoryLedgerStore();
+  const copy = new Copy({ store, ledger: new Ledger(ledgerStore, (l) => void log.push(l)), gateway, clock, log: (l) => void log.push(l) });
   const deps = { gateway, copy, history: new HistoryStore(new FakeSql()), errorLog: () => undefined };
   const writer = createTestApp(deps, stubCentre(WRITER)).app;
   const reader = createTestApp(deps, stubCentre(READER)).app;
@@ -99,6 +100,7 @@ async function harness(make: () => Promise<StoreHandle>) {
     post,
     stamp,
     reader,
+    ledgerStore,
     store,
     advance: (ms: number): void => { time.now += ms; },
     reconcile: () => post("/copy/reconcile"),
@@ -685,6 +687,32 @@ export function copyScenarios(name: string, make: () => Promise<StoreHandle>): v
         expect(((await h.ship("S-1")).cargo as Json).units).toBe(10);
       });
 
+      const SUPPLY = "/systems/X1-A/waypoints/X1-A-I1/construction/supply";
+      const supplied = (units: number, waypoint = "X1-A-I1"): Json => ({ construction: { symbol: waypoint, isComplete: false, materials: [] }, cargo: cargo(units, units === 0 ? [] : [line("IRON", units)]) });
+      const supply = { shipSymbol: "S-1", tradeSymbol: "IRON", units: 6 };
+      const entryCount = async (): Promise<number> => (await Promise.all((await h.ledgerStore.ledgers()).map((l) => h.ledgerStore.entries(l.id)))).flat().length;
+
+      it("construction supply: the hold of the body's ship is the answer's, with no ledger entry, no other ship touched and no game read", async () => {
+        const before = await loaded();
+        const other = await h.ship("S-2");
+        const entries = await entryCount();
+        expect((await h.apply("POST", SUPPLY, supplied(4), supply)).status).toBe(204);
+        expect((await h.ship("S-1")).cargo).toEqual(cargo(4, [line("IRON", 4)]));
+        expect(await h.ship("S-2")).toEqual(other);
+        expect(await entryCount()).toBe(entries);
+        expect(gameRequests()).toBe(before);
+      });
+
+      it("construction supply: another waypoint's site, no ship in the body, a ship the copy lacks or an older answer writes nothing", async () => {
+        await loaded();
+        await h.apply("POST", SUPPLY, supplied(4, "X1-A-I2"), supply);
+        await h.apply("POST", SUPPLY, supplied(4), { ...supply, shipSymbol: "" });
+        await h.apply("POST", SUPPLY, supplied(4), { ...supply, shipSymbol: "GHOST" });
+        await h.apply("POST", SUPPLY, supplied(4), supply, iso(T0 + 1));
+        expect(((await h.ship("S-1")).cargo as Json).units).toBe(10);
+        expect((await h.get("/copy/ships/GHOST")).status).toBe(404);
+      });
+
       it("negotiate: the new offer joins the contracts, last, stamped, with no game read", async () => {
         const before = await loaded();
         await h.apply("POST", "/my/ships/S-1/negotiate/contract", { contract: contract("C-3") });
@@ -811,6 +839,8 @@ export function copyScenarios(name: string, make: () => Promise<StoreHandle>): v
           "{",
           { ...body, method: "GET" },
           { ...body, path: "/ships/S-1/orbit" },
+          { ...body, path: "/systems/X1-A/waypoints/X1-A-I1/construction" },
+          { ...body, method: "PATCH", path: "/systems/X1-A/waypoints/X1-A-I1/construction/supply" },
           { ...body, receivedAt: "yesterday" },
           { method: "POST", path: "/my/ships/S-1/orbit", data: {} },
           { ...body, data: "no" },

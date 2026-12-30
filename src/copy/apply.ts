@@ -12,6 +12,8 @@ import { decode, type Decoded, type Schema } from "../gateway/decode";
 import { stringifyJson } from "../gateway/json";
 import {
   agentSchema,
+  constructionSupplyPartsSchema,
+  constructionSupplyRequestSchema,
   contractPartsSchema,
   creditPartsSchema,
   deliverPartsSchema,
@@ -64,7 +66,7 @@ export interface Parts {
 
 export interface Action {
   readonly method: "POST" | "PATCH";
-  /** On the path without its query; group 1 is the ship symbol or the contract id, percent-encoded. */
+  /** On the path without its query; group 1 is the ship symbol, the contract id or the waypoint symbol, percent-encoded. */
   readonly pattern: RegExp;
   /** The answer's `data`, and (for deliver and transfer) the request body, as the parts need them. */
   readonly data: Schema;
@@ -224,6 +226,14 @@ export const ACTIONS: readonly Action[] = [
       return parts;
     },
     transferRequestSchema,
+  ),
+  // construction supply: the path names the waypoint, so the ship is the request body's; an answer about another site writes nothing
+  action(
+    "POST",
+    /^\/systems\/[^/]+\/waypoints\/([^/]+)\/construction\/supply$/,
+    constructionSupplyPartsSchema,
+    (key, d, body) => (d.construction.symbol !== key || body.shipSymbol === "" ? null : shipParts(body.shipSymbol, shipPatch(d))),
+    constructionSupplyRequestSchema,
   ),
 ];
 
