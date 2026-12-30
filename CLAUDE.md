@@ -117,7 +117,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   `difference` entries (summed, never counted), in the fleet read only. A contract's `spent` and `net` are null unless its accept
   is in the ledger and labelled and its fulfil, if any, is labelled too (`spendingKnown`, the one place); hand purchases inside a
   contract the autopilot accepted and fulfilled are not seen. Sums are made in SQL (`LedgerStore.sums`): the fleet read always sends
-  the same statement of 24 hour windows, so there is one text to prepare. One earnings read runs at a time (its own `Mutex`), so
+  the same statement of 24 hour windows, so there is one text to prepare. One earnings read runs at a time (its own `ReadQueue`), so
   visitors cannot take the pool from the trades; `MAX_WAITING_READS` wait and one more is a 503, and a waiting read whose caller
   left is dropped. Inside its transaction only `tx` is used (a second connection there can lock
   the pool for good). Indexes: `(ledger_id, received_at)`, and `(ledger_id, label_cycle)` for the routes read and the cycle read.
@@ -209,6 +209,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/handControl.ts` | The autopilot gate: `requireHandControl(req, ship)`, `createFetchVerdict`, the 409/503 refusal (answered as JSON by the app error handler). Called by every route that acts on one ship, after body validation and before the gateway | `clerk-client` (`kindOf`), `http/muxCompat` |
 | `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the five `copy_*` tables), `mutex.ts` | `gateway`, `db`, `ledger`, `authStatus` |
 | `src/ledger/` | The money ledger (meta#474): `index.ts` (`Ledger`), `settle.ts` (a read of the game against the movements), `store.ts` (the `ledger`, `ledger_entry` and `ledger_cycle` tables), `earnings.ts` (`Earnings`, the public reads, the cycle report), `routes.ts` (the per-route fold, meta#492) | `db`, `copy/mutex` |
+| `src/http/readQueue.ts` | `ReadQueue`: the limit of a public read of our own database, one at a time, `MAX_WAITING_READS` waiting, else 503 | `copy/mutex` |
 | `src/authStatus.ts` | The universe's reset date from auth-service's public status (2 s, no retry, unknown on any failure); the URL is `AUTH_INTROSPECTION_URL` with `/status` for `/introspect` | stdlib |
 | `src/gateway/` | The only outbound HTTP to st-gateway: `client.ts`, `decode.ts`, `schema.ts`, `json.ts`, `location.ts`, `errors.ts` | stdlib |
 | `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `history.ts` (rows), `time.ts` | `mysql2` |
@@ -292,6 +293,7 @@ Changing any of these breaks a known consumer.
 | `fleet:control` scope string | Clerk session config, fleet-service | |
 | `SHIP_PURCHASE`, `PURCHASE`, `SELL` | anything reading `GET /transactions` | Also the `?type=` filter's accepted values |
 | JSON field names of transactions, deliveries and the stored-copy reads | command-interface, automation-service | |
+| `503` with `Retry-After` of `GET /transactions` | anything reading it | The same limit as the earnings reads, a queue of its own: "no answer", never an empty history |
 | `{"error":{"message":…}}` auth envelope | shared with automation-service / fleet-service | |
 | `POST /contracts/{id}/deliveries` request body | fleet-service | `{shipSymbol, tradeSymbol, units}`; needs `fleet:control` since meta#71 |
 | `AUTH_INTROSPECTION_URL`, `AUTH_INTROSPECTION_SECRET`, `X-Introspection-Secret` | infrastructure `agent-service/main.tf`, meta compose, auth-service | Names fixed by `meta/fixtures/introspection.json` |

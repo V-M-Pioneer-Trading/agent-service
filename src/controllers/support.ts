@@ -9,9 +9,11 @@ import type { HistoryStore } from "../db/history";
 import type { Earnings } from "../ledger/earnings";
 import type { Caller, GatewayClient } from "../gateway/client";
 import { sendJson } from "../http/json";
+import type { ReadQueue } from "../http/readQueue";
 
 export const GATEWAY_LOCAL = "gateway";
 export const HISTORY_LOCAL = "history";
+export const TRANSACTION_READS_LOCAL = "transactionReads";
 export const ERROR_LOG_LOCAL = "errorLog";
 export const COPY_LOCAL = "copy";
 export const EARNINGS_LOCAL = "earnings";
@@ -30,6 +32,9 @@ export const goneOf = (req: Request) => (): boolean => req.socket.destroyed;
 
 /** The history tables (the app was built with them). */
 export const historyOf = (req: Request): HistoryStore => req.app.locals[HISTORY_LOCAL] as HistoryStore;
+
+/** The queue of `GET /transactions`, its own: these reads and the earnings reads do not push each other out. */
+export const transactionReadsOf = (req: Request): ReadQueue => req.app.locals[TRANSACTION_READS_LOCAL] as ReadQueue;
 
 /** Where a failed best-effort write is logged (Go's log.Printf). */
 export const errorLogOf = (req: Request): ((line: string) => void) => req.app.locals[ERROR_LOG_LOCAL] as (line: string) => void;
