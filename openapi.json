@@ -1246,6 +1246,228 @@
         "type": "object",
         "additionalProperties": false
       },
+      "RouteStep": {
+        "description": "A step of the routes read; every `stepNet` and `stepNetPerHour` has one number per step, in this order.",
+        "properties": {
+          "start": {
+            "type": "string",
+            "description": "RFC 3339, UTC"
+          },
+          "end": {
+            "type": "string",
+            "description": "RFC 3339, UTC; not part of the step, except for the newest step since the reset"
+          },
+          "covered": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "covered"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "RouteCredits": {
+        "type": "integer",
+        "format": "int64",
+        "description": "Whole credits; a list of nullable numbers needs a name of its own to be an int64 in the spec."
+      },
+      "RouteFlow": {
+        "properties": {
+          "income": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "costs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "0 or less"
+          },
+          "net": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "netPerHour": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "description": "Net per hour of the counted time; null without counted time"
+          },
+          "stepNet": {
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/RouteCredits"
+                }
+              ],
+              "nullable": true
+            },
+            "type": "array"
+          },
+          "stepNetPerHour": {
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/RouteCredits"
+                }
+              ],
+              "nullable": true
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "income",
+          "costs",
+          "net",
+          "netPerHour",
+          "stepNet",
+          "stepNetPerHour"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "RouteRow": {
+        "properties": {
+          "row": {
+            "type": "string",
+            "enum": [
+              "route",
+              "not-named",
+              "by-hand",
+              "unattributed"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "nullable": true
+          },
+          "from": {
+            "type": "string",
+            "nullable": true
+          },
+          "to": {
+            "type": "string",
+            "nullable": true
+          },
+          "good": {
+            "type": "string",
+            "nullable": true
+          },
+          "sold": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "The goods sold inside the window"
+          },
+          "money": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RouteFlow"
+              }
+            ],
+            "nullable": true
+          },
+          "cycles": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true,
+            "description": "Cycles finished inside the window; null where none is known to have been, or for a row that is no route"
+          },
+          "averageSeconds": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true,
+            "description": "Their mean duration, whole seconds"
+          }
+        },
+        "required": [
+          "row",
+          "kind",
+          "from",
+          "to",
+          "good",
+          "sold",
+          "money",
+          "cycles",
+          "averageSeconds"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "RoutesEarnings": {
+        "properties": {
+          "countsSince": {
+            "type": "string",
+            "nullable": true
+          },
+          "labelledSince": {
+            "type": "string",
+            "nullable": true
+          },
+          "start": {
+            "type": "string",
+            "nullable": true,
+            "description": "null: since the reset, without a ledger"
+          },
+          "end": {
+            "type": "string"
+          },
+          "covered": {
+            "type": "boolean"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/RouteStep"
+            },
+            "type": "array",
+            "description": "Newest first"
+          },
+          "total": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RouteFlow"
+              }
+            ],
+            "nullable": true
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/RouteRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "countsSince",
+          "labelledSince",
+          "start",
+          "end",
+          "covered",
+          "steps",
+          "total",
+          "rows"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "CycleReportRequest": {
+        "description": "A finished work cycle (meta#492). Read by the handler, not by tsoa.",
+        "properties": {
+          "startedAt": {
+            "type": "string",
+            "description": "When the cycle began, RFC 3339."
+          }
+        },
+        "required": [
+          "startedAt"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
       "CycleEarnings": {
         "properties": {
           "countsSince": {
@@ -1650,7 +1872,7 @@
             }
           }
         },
-        "description": "Calls SpaceTraders' purchase-ship, then records the transaction in the history.\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
+        "description": "Calls SpaceTraders' purchase-ship, then records the transaction in the history.\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional, and the route of the work in `X-Work-From`, `X-Work-To` and `X-Work-Good`, each optional on its own; all 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
         "tags": [
           "ships"
         ],
@@ -1675,6 +1897,30 @@
           {
             "in": "header",
             "name": "X-Work-Contract",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-From",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-To",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Good",
             "required": false,
             "schema": {
               "type": "string"
@@ -1778,7 +2024,7 @@
             }
           }
         },
-        "description": "Calls SpaceTraders' purchase-cargo, then records the transaction in the history.\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
+        "description": "Calls SpaceTraders' purchase-cargo, then records the transaction in the history.\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional, and the route of the work in `X-Work-From`, `X-Work-To` and `X-Work-Good`, each optional on its own; all 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
         "tags": [
           "ships"
         ],
@@ -1812,6 +2058,30 @@
           {
             "in": "header",
             "name": "X-Work-Contract",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-From",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-To",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Good",
             "required": false,
             "schema": {
               "type": "string"
@@ -1915,7 +2185,7 @@
             }
           }
         },
-        "description": "Calls SpaceTraders' sell-cargo, then records the transaction in the history.\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
+        "description": "Calls SpaceTraders' sell-cargo, then records the transaction in the history.\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional, and the route of the work in `X-Work-From`, `X-Work-To` and `X-Work-Good`, each optional on its own; all 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
         "tags": [
           "ships"
         ],
@@ -1949,6 +2219,30 @@
           {
             "in": "header",
             "name": "X-Work-Contract",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-From",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-To",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Good",
             "required": false,
             "schema": {
               "type": "string"
@@ -2480,6 +2774,184 @@
         "parameters": []
       }
     },
+    "/api/agent/v1/earnings/routes": {
+      "get": {
+        "operationId": "GetRouteEarnings",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutesEarnings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "window is not 1h, 6h or reset",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "no verified session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth-service could not be asked, or too many earnings reads are waiting: then Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "Earnings per route over a window: `1h` (steps of 5 min), `6h` (30 min) or `reset`, every entry of the current ledger\n(1 h, the oldest step shorter). A route is kind, from, to and good as the work label named them; a cycle's entries are all\nin one route. `not-named` (per kind), `by-hand` and `unattributed` hold the rest, so the rows' `net` adds up to the total's.\n`netPerHour` is over the counted time. Callers of one window share one read, and count against the limit of 20 waiting.",
+        "tags": [
+          "earnings"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "description": "`1h`, `6h` or `reset`",
+            "in": "query",
+            "name": "window",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/agent/v1/earnings/cycles": {
+      "post": {
+        "operationId": "ReportCycle",
+        "responses": {
+          "204": {
+            "description": "taken"
+          },
+          "400": {
+            "description": "no label or route, an invalid header, or startedAt is not RFC 3339",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "no verified session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "session lacks fleet:control",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth-service could not be asked, or too many earnings reads are waiting: then Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "A finished work cycle: when it began, and in the `X-Work-*` headers its label and route (`X-Work-Kind` and `X-Work-Cycle`,\nand at least one of `X-Work-From`, `X-Work-To`, `X-Work-Good`). Its finish is the moment this is received. 204 also when\nnothing is stored: the cycle is known already, there is no running ledger, or it began before that ledger counted. A start\nahead of our clock is taken as now. Stored data only: no call to the game, no ledger entry.",
+        "tags": [
+          "earnings"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Work-Kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Cycle",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Contract",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-From",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-To",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Good",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CycleReportRequest"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agent/v1/earnings/cycle": {
       "get": {
         "operationId": "GetCycleEarnings",
@@ -2773,7 +3245,7 @@
             }
           }
         },
-        "description": "Keeps the copy current from one action's answer. Called by fleet-service after each action it sent. Never touches the game.\n\nThe body is read by the handler: the first JSON value, member names in any case, at most 1 MiB. A path of no action\nfamily of ours is accepted and ignored (the copy is corrected by the next reconcile).\n\nAn action that moved credits also makes a ledger entry (meta#474).\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
+        "description": "Keeps the copy current from one action's answer. Called by fleet-service after each action it sent. Never touches the game.\n\nThe body is read by the handler: the first JSON value, member names in any case, at most 1 MiB. A path of no action\nfamily of ours is accepted and ignored (the copy is corrected by the next reconcile).\n\nAn action that moved credits also makes a ledger entry (meta#474).\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional, and the route of the work in `X-Work-From`, `X-Work-To` and `X-Work-Good`, each optional on its own; all 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
         "tags": [
           "copy"
         ],
@@ -2798,6 +3270,30 @@
           {
             "in": "header",
             "name": "X-Work-Contract",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-From",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-To",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Good",
             "required": false,
             "schema": {
               "type": "string"
@@ -3089,7 +3585,7 @@
             }
           }
         },
-        "description": "Calls SpaceTraders' accept-contract, then persists the resulting contract state (best effort:\na failed write is logged and the answer is still the gateway's).\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
+        "description": "Calls SpaceTraders' accept-contract, then persists the resulting contract state (best effort:\na failed write is logged and the answer is still the gateway's).\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional, and the route of the work in `X-Work-From`, `X-Work-To` and `X-Work-Good`, each optional on its own; all 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
         "tags": [
           "contracts"
         ],
@@ -3123,6 +3619,30 @@
           {
             "in": "header",
             "name": "X-Work-Contract",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-From",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-To",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Good",
             "required": false,
             "schema": {
               "type": "string"
@@ -3206,7 +3726,7 @@
             }
           }
         },
-        "description": "Calls SpaceTraders' fulfill-contract, then persists the resulting contract state.\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
+        "description": "Calls SpaceTraders' fulfill-contract, then persists the resulting contract state.\nA work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional, and the route of the work in `X-Work-From`, `X-Work-To` and `X-Work-Good`, each optional on its own; all 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.",
         "tags": [
           "contracts"
         ],
@@ -3240,6 +3760,30 @@
           {
             "in": "header",
             "name": "X-Work-Contract",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-From",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-To",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Work-Good",
             "required": false,
             "schema": {
               "type": "string"

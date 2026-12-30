@@ -11,19 +11,27 @@
  * The reads are public, so one runs at a time: a queue of visitors holds one pool connection, never all of them, and the trades
  * get theirs. Only `MAX_WAITING_READS` wait behind it, so a flood cannot grow the queue until the process is out of memory. A
  * read takes a single connection: inside its transaction only `tx` is used.
+ *
+ * The routes read (meta#492) is folded in `routes.ts`; callers of one window share the read that is waiting or under way, so
+ * the queue holds at most one per window. One who joins counts against the same limit as a read that waits, and its answer is
+ * written to text once for all of them, so a flood neither grows without bound nor serialises the same answer over and over.
+ * A finished cycle's report (`report`) is no read: it takes no turn in the queue.
  */
 
 import { Mutex } from "../copy/mutex";
 import { rfc3339OfMillis as rfc3339 } from "../db/time";
 import { CallerGone } from "../gateway/client";
+import { stringifyJson } from "../gateway/json";
 import { TextAnswer } from "../http/json";
-import type { LedgerRow, LedgerStore, SumKey, SumRow, TimeRange } from "./store";
+import type { Label } from ".";
+import { rangeOf, routesOf, type RoutesWindow } from "./routes";
+import type { LedgerRow, LedgerStore, RouteCycle, RouteEntry, SumKey, SumRow, TimeRange } from "./store";
 
 /** The longest window a read takes: one universe, a week. */
 export const MAX_HOURS = 168;
 /** The most reads that wait behind the one under way; one more is a 503 at once. Bounds the memory and the wait of the queue. */
 export const MAX_WAITING_READS = 20;
-/** `Retry-After` of that 503: the queue holds little more than a second of the longest reads. */
+/** `Retry-After` of that 503: the queue holds little more than a second of the longest reads; at most three of them are route reads. */
 const BUSY_RETRY_AFTER_SECONDS = 1;
 /** How many hour windows one statement of the fleet read holds: always this many, so there is one statement text. */
 export const HOURS_PER_STATEMENT = 24;
@@ -121,6 +129,7 @@ interface View {
   readonly labelledSince: number | null;
   readonly now: number;
   sums(by: SumKey, windows: readonly (TimeRange | null)[], cycle?: string): Promise<SumRow[]>;
+  routeData(range: TimeRange | null): Promise<{ entries: RouteEntry[]; cycles: RouteCycle[] }>;
 }
 
 const orNull = (ms: number | null | undefined): string | null => (ms === null || ms === undefined ? null : rfc3339(ms));
@@ -196,6 +205,8 @@ export class Earnings {
   private reads = 0;
   /** Entries never change, so the first labelled one is asked for only until there is one. */
   private labelledSince: number | null = null;
+  /** The routes read waiting or under way, per window, and whether each of its callers has left. */
+  private readonly shared = new Map<RoutesWindow, { readonly result: Promise<Buffer>; readonly callers: Gone[] }>();
 
   constructor(deps: EarningsDeps) {
     this.store = deps.store;
@@ -203,10 +214,15 @@ export class Earnings {
     this.clock = deps.clock ?? Date.now;
   }
 
-  /** `gone` says whether the caller has left: such a read is dropped when its turn comes, before it asks MySQL anything. */
-  private async read<T>(gone: Gone, fn: (view: View) => Promise<T>): Promise<T> {
+  /** Counts one more who waits for a read, or refuses it with a 503. */
+  private enter(): void {
     if (this.reads > MAX_WAITING_READS) throw new TextAnswer(503, "too many earnings reads are waiting: try again", { "Retry-After": String(BUSY_RETRY_AFTER_SECONDS) });
     this.reads++;
+  }
+
+  /** `gone` says whether the caller has left: such a read is dropped when its turn comes, before it asks MySQL anything. */
+  private async read<T>(gone: Gone, fn: (view: View) => Promise<T>): Promise<T> {
+    this.enter();
     try {
       return await this.queue.run(async () => {
         if (gone()) throw new CallerGone();
@@ -218,7 +234,9 @@ export class Earnings {
           this.labelledSince ??= await tx.firstLabelledAt();
           const { labelledSince } = this;
           const sums: View["sums"] = async (by, windows, cycle) => (ledger === null ? [] : await tx.sums({ ledgerId: ledger.id, by, windows, labelledSince, cycle }));
-          return await fn({ ledger, labelledSince, now: this.clock(), sums });
+          const routeData: View["routeData"] = async (range) =>
+            ledger === null ? { entries: [], cycles: [] } : { entries: await tx.routeEntries(ledger.id, range), cycles: await tx.routeCycles(ledger.id, range) };
+          return await fn({ ledger, labelledSince, now: this.clock(), sums, routeData });
         });
       });
     } finally {
@@ -274,6 +292,44 @@ export class Earnings {
         unattributed: money(rows.filter((r) => r.who === "unattributed"), window.covered, earned),
       };
     });
+  }
+
+  /** The answer as the JSON text to send, the same bytes for every caller who shares the read. */
+  async routes(window: RoutesWindow, gone: Gone = STAYS): Promise<Buffer> {
+    const running = this.shared.get(window);
+    if (running !== undefined) {
+      this.enter();
+      running.callers.push(gone);
+      try {
+        return await running.result;
+      } finally {
+        this.reads--;
+      }
+    }
+    const callers = [gone];
+    const result = this.read(
+      () => callers.every((left) => left()),
+      async (view) => {
+        const data = await view.routeData(rangeOf(window, view.now));
+        const answer = routesOf({ window, now: view.now, countsSince: view.ledger?.countsSince ?? null, labelledSince: view.labelledSince, ...data });
+        return Buffer.from(`${stringifyJson(answer)}\n`);
+      },
+    ).finally(() => this.shared.delete(window));
+    this.shared.set(window, { result, callers });
+    return result;
+  }
+
+  /**
+   * Stores a finished cycle in the current ledger, its finish now, its first report kept. Nothing is stored without a ledger,
+   * or for a cycle that began before the ledger counted: it may be of the universe before.
+   */
+  async report({ kind, cycle, from, to, good }: Label, startedAt: number): Promise<void> {
+    const finishedAt = this.clock();
+    const owner = await this.agent();
+    if (owner === null) return;
+    const ledger = (await this.store.ledgersOf(owner.symbol, owner.headquarters)).find((l) => l.endedAt === null);
+    if (ledger === undefined || startedAt < ledger.countsSince) return;
+    await this.store.addCycle(ledger.id, { cycle, kind, from, to, good, startedAt: Math.min(startedAt, finishedAt), finishedAt });
   }
 
   contracts(gone: Gone = STAYS): Promise<ContractsEarnings> {

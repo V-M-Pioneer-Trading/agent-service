@@ -9,8 +9,9 @@ const path = require("path");
 
 const root = path.join(__dirname, "..");
 const spec = JSON.parse(fs.readFileSync(path.join(root, "src", "generated", "swagger.json"), "utf8"));
-// The handler answers 400 without `cycle`. In the controller it has to stay optional: tsoa would refuse it first, and it
+// The handlers answer 400 without `cycle` or `window`. In the controller they have to stay optional: tsoa would refuse it first, and it
 // sees no query (the query parser is off).
 spec.paths["/api/agent/v1/earnings/cycle"].get.parameters.find((p) => p.name === "cycle").required = true;
+spec.paths["/api/agent/v1/earnings/routes"].get.parameters.find((p) => p.name === "window").required = true;
 const lf = (_key, value) => (typeof value === "string" ? value.replace(/\r\n?/g, "\n") : value);
 fs.writeFileSync(path.join(root, "openapi.json"), JSON.stringify(spec, lf, 2) + "\n");

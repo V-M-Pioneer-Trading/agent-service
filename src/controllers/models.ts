@@ -28,6 +28,7 @@ import type {
   KindsEarnings as ReadKindsEarnings,
   ShipsEarnings as ReadShipsEarnings,
 } from "../ledger/earnings";
+import type { RoutesEarnings as ReadRoutesEarnings } from "../ledger/routes";
 
 /** The agent's profile. */
 export interface Agent {
@@ -411,6 +412,80 @@ export interface CopyApplyRequest {
   receivedAt: string;
 }
 
+/** A finished work cycle (meta#492). Read by the handler, not by tsoa. */
+export interface CycleReportRequest {
+  /** When the cycle began, RFC 3339. */
+  startedAt: string;
+}
+
+/** A step of the routes read; every `stepNet` and `stepNetPerHour` has one number per step, in this order. */
+export interface RouteStep {
+  /** RFC 3339, UTC */
+  start: string;
+  /** RFC 3339, UTC; not part of the step, except for the newest step since the reset */
+  end: string;
+  covered: boolean;
+}
+
+/**
+ * Whole credits; a list of nullable numbers needs a name of its own to be an int64 in the spec.
+ * @isLong
+ */
+export type RouteCredits = number;
+
+export interface RouteFlow {
+  /** @isLong */
+  income: number;
+  /**
+   * 0 or less
+   * @isLong
+   */
+  costs: number;
+  /** @isLong */
+  net: number;
+  /**
+   * Net per hour of the counted time; null without counted time
+   * @isLong
+   */
+  netPerHour: number | null;
+  stepNet: (RouteCredits | null)[];
+  stepNetPerHour: (RouteCredits | null)[];
+}
+
+export interface RouteRow {
+  row: "route" | "not-named" | "by-hand" | "unattributed";
+  kind: string | null;
+  from: string | null;
+  to: string | null;
+  good: string | null;
+  /** The goods sold inside the window */
+  sold: string[];
+  money: RouteFlow | null;
+  /**
+   * Cycles finished inside the window; null where none is known to have been, or for a row that is no route
+   * @isInt
+   */
+  cycles: number | null;
+  /**
+   * Their mean duration, whole seconds
+   * @isInt
+   */
+  averageSeconds: number | null;
+}
+
+export interface RoutesEarnings {
+  countsSince: string | null;
+  labelledSince: string | null;
+  /** null: since the reset, without a ledger */
+  start: string | null;
+  end: string;
+  covered: boolean;
+  /** Newest first */
+  steps: RouteStep[];
+  total: RouteFlow | null;
+  rows: RouteRow[];
+}
+
 // --- the models and the decoder describe the same thing -----------------------
 
 type Wire<T> = T extends bigint ? number : T extends (infer E)[] ? Wire<E>[] : T extends object ? { -readonly [K in keyof T]: Wire<T[K]> } : T;
@@ -433,6 +508,7 @@ export type ModelsMatchTheDecoder = [
   Assert<Same<Wire<ReadKindsEarnings>, Wire<KindsEarnings>>>,
   Assert<Same<Wire<ReadContractsEarnings>, Wire<ContractsEarnings>>>,
   Assert<Same<Wire<ReadCycleEarnings>, Wire<CycleEarnings>>>,
+  Assert<Same<Wire<ReadRoutesEarnings>, Wire<RoutesEarnings>>>,
 ];
 
 /** Earnings from the money ledger (meta#475). */

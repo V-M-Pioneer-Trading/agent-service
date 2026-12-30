@@ -3,18 +3,27 @@
  * both. A transaction works on a copy of the state and replaces the state when it resolves.
  */
 
-import type { CheckedRead, EntryRow, LedgerRow, LedgerStore, NewLedger, SumQuery, SumRow, Who } from "../ledger/store";
+import type { CheckedRead, EntryRow, LedgerRow, LedgerStore, NewLedger, RouteCycle, RouteEntry, SumQuery, SumRow, TimeRange, Who } from "../ledger/store";
 
 interface State {
   ledgers: LedgerRow[];
   entries: EntryRow[];
+  cycles: (RouteCycle & { readonly ledgerId: bigint })[];
 }
 
 export class MemoryLedgerStore implements LedgerStore {
   private state: State;
 
-  constructor(state: State = { ledgers: [], entries: [] }) {
+  constructor(state: State = { ledgers: [], entries: [], cycles: [] }) {
     this.state = state;
+  }
+
+  /** The cycle labels with a work entry received in the range, or finished in it. */
+  private cyclesOfRange(ledgerId: bigint, range: TimeRange): Set<string> {
+    const inRange = (t: number): boolean => t >= range.from && t < range.to;
+    const worked = this.state.entries.filter((e) => e.ledgerId === ledgerId && e.class === "work" && inRange(e.receivedAt)).map((e) => e.labelCycle);
+    const finished = this.state.cycles.filter((c) => c.ledgerId === ledgerId && inRange(c.finishedAt)).map((c) => c.cycle);
+    return new Set([...worked, ...finished].filter((c): c is string => c !== null));
   }
 
   /* eslint-disable @typescript-eslint/require-await -- these implement Promise-returning interfaces; async keeps a throw a rejection, as in the real implementation */
@@ -34,6 +43,21 @@ export class MemoryLedgerStore implements LedgerStore {
       }
     });
     return [...groups.values()];
+  }
+  async routeEntries(ledgerId: bigint, range: TimeRange | null): Promise<RouteEntry[]> {
+    const cycles = range === null ? null : this.cyclesOfRange(ledgerId, range);
+    return this.state.entries.flatMap((e, i) => {
+      if (e.ledgerId !== ledgerId || e.class !== "work") return [];
+      if (range !== null && (e.labelCycle === null ? e.receivedAt < range.from || e.receivedAt >= range.to : cycles?.has(e.labelCycle) !== true)) return [];
+      return [{ id: i + 1, amount: e.amount, receivedAt: e.receivedAt, sold: e.type === "sale" ? e.subject : null, kind: e.labelKind, cycle: e.labelCycle, from: e.routeFrom, to: e.routeTo, good: e.routeGood }];
+    });
+  }
+  async routeCycles(ledgerId: bigint, range: TimeRange | null): Promise<RouteCycle[]> {
+    const cycles = range === null ? null : this.cyclesOfRange(ledgerId, range);
+    return this.state.cycles.filter((c) => c.ledgerId === ledgerId && (cycles === null || cycles.has(c.cycle)));
+  }
+  async addCycle(ledgerId: bigint, cycle: RouteCycle): Promise<void> {
+    if (!this.state.cycles.some((c) => c.ledgerId === ledgerId && c.cycle === cycle.cycle)) this.state.cycles.push({ ...cycle, ledgerId });
   }
   async firstLabelledAt(): Promise<number | null> {
     return this.state.entries.find((e) => e.labelKind !== null)?.receivedAt ?? null;
@@ -89,7 +113,7 @@ export class MemoryLedgerStore implements LedgerStore {
     this.change(ledgerId, { endedAt: at });
   }
   async transaction<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> {
-    const work = new MemoryLedgerStore({ ledgers: [...this.state.ledgers], entries: [...this.state.entries] });
+    const work = new MemoryLedgerStore({ ledgers: [...this.state.ledgers], entries: [...this.state.entries], cycles: [...this.state.cycles] });
     const result = await fn(work);
     this.state = work.state;
     return result;

@@ -1,10 +1,11 @@
 /**
  * @file The schema and its idempotent migration: the former Go service's src/db/db.go (deleted in agent-service#38; `git show 65bb4b2:src/db/db.go`), statement for statement, so a
  * database written by the Go image is read and written by this one and the other way round.
- * The schema does not change.
+ * Those statements stay as they were; what this service added since is additive only: new tables, new nullable columns, new
+ * indexes.
  *
  * `Migrate` runs on every boot (invariant 7): every statement is `IF NOT EXISTS` or guarded by an
- * information_schema lookup. Order: create tables, widen columns, create indexes: widening must
+ * information_schema lookup. Order: create tables, widen columns, add columns, create indexes: widening must
  * precede indexing, so an index is never built on a column about to be rebuilt.
  */
 
@@ -113,6 +114,19 @@ export const SCHEMA: readonly string[] = [
 		label_contract  VARCHAR(64) COLLATE utf8mb4_bin NULL,
 		UNIQUE (ledger_id, movement_key)
 	)`,
+  // Finished work cycles (meta#492), as automation-service reports them: one row per cycle and ledger, never changed or deleted.
+  `CREATE TABLE IF NOT EXISTS ledger_cycle (
+		id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+		ledger_id   BIGINT NOT NULL,
+		cycle       VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+		kind        VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+		route_from  VARCHAR(64) COLLATE utf8mb4_bin NULL,
+		route_to    VARCHAR(64) COLLATE utf8mb4_bin NULL,
+		route_good  VARCHAR(64) COLLATE utf8mb4_bin NULL,
+		started_at  DATETIME(3) NOT NULL,
+		finished_at DATETIME(3) NOT NULL,
+		UNIQUE (ledger_id, cycle)
+	)`,
 ];
 
 /**
@@ -126,15 +140,26 @@ export const WIDENED_COLUMNS: readonly { readonly table: string; readonly column
 ];
 
 /**
+ * Columns added to a table after it was first created, guarded like the widened ones. Nullable, so that the previous image,
+ * which names its columns in every INSERT and SELECT, goes on beside the new one. A fresh database takes the same path.
+ */
+export const ADDED_COLUMNS: readonly { readonly table: string; readonly column: string; readonly definition: string }[] = [
+  { table: "ledger_entry", column: "route_from", definition: "VARCHAR(64) COLLATE utf8mb4_bin NULL" },
+  { table: "ledger_entry", column: "route_to", definition: "VARCHAR(64) COLLATE utf8mb4_bin NULL" },
+  { table: "ledger_entry", column: "route_good", definition: "VARCHAR(64) COLLATE utf8mb4_bin NULL" },
+];
+
+/**
  * The only two access patterns either history table has: newest first, optionally narrowed to one
- * ship or one contract; and the ledger's: one ledger's entries over a time. MySQL has no CREATE INDEX IF NOT EXISTS, so these are likewise guarded by
- * a catalogue lookup.
+ * ship or one contract; and the ledger's: one ledger's entries over a time, or of some cycle labels. MySQL has no CREATE INDEX
+ * IF NOT EXISTS, so these are likewise guarded by a catalogue lookup.
  */
 export const INDEXES: readonly { readonly table: string; readonly name: string; readonly columns: string }[] = [
   { table: "contract_deliveries", name: "idx_deliveries_contract", columns: "(contract_id, delivered_at)" },
   { table: "transactions", name: "idx_transactions_occurred", columns: "(occurred_at)" },
   { table: "transactions", name: "idx_transactions_ship", columns: "(ship_symbol, occurred_at)" },
   { table: "ledger_entry", name: "idx_ledger_entry_received", columns: "(ledger_id, received_at)" },
+  { table: "ledger_entry", name: "idx_ledger_entry_cycle", columns: "(ledger_id, label_cycle)" },
 ];
 
 export const COLUMN_TYPE_SQL = `
@@ -170,6 +195,11 @@ export async function migrate(sql: Sql, log: (line: string) => void = console.lo
     if (dataType === "" || dataType === "bigint") continue;
     log(`widening ${c.table}.${c.column} from ${dataType} to ${c.definition}`);
     await sql.execute(`ALTER TABLE ${c.table} MODIFY ${c.column} ${c.definition}`);
+  }
+
+  for (const c of ADDED_COLUMNS) {
+    if ((await columnType(sql, c.table, c.column)) !== "") continue;
+    await sql.execute(`ALTER TABLE ${c.table} ADD COLUMN ${c.column} ${c.definition}`);
   }
 
   for (const ix of INDEXES) {

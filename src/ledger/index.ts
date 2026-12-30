@@ -38,6 +38,10 @@ export interface Label {
   readonly kind: string;
   readonly cycle: string;
   readonly contract: string | null;
+  /** The route of the work (meta#492): where the cargo comes from, where it goes and what it is; null where not named. */
+  readonly from: string | null;
+  readonly to: string | null;
+  readonly good: string | null;
 }
 
 /** One action's answer, as far as it moved credits: facts only. The sign and the class are the ledger's. An empty text or 0 units means the answer has none. */
@@ -209,6 +213,9 @@ export class Ledger {
           labelKind: m.label?.kind ?? null,
           labelCycle: m.label?.cycle ?? null,
           labelContract: m.label?.contract ?? null,
+          routeFrom: m.label?.from ?? null,
+          routeTo: m.label?.to ?? null,
+          routeGood: m.label?.good ?? null,
         },
         accountedCredits,
       );

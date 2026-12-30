@@ -34,11 +34,11 @@ import { answer, callerOf, copyOf, errorLogOf, gatewayOf, historyOf } from "./su
 export class ShipsController extends Controller {
   /**
    * Calls SpaceTraders' purchase-ship, then records the transaction in the history.
-   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
+   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional, and the route of the work in `X-Work-From`, `X-Work-To` and `X-Work-Good`, each optional on its own; all 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
    */
   @Tags("ships")
   @Post("ships/purchase")
-  public async purchaseShip(@Request() req: ExpressRequest, @Body() _purchase?: PurchaseShipRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string): Promise<PurchaseShipResult> {
+  public async purchaseShip(@Request() req: ExpressRequest, @Body() _purchase?: PurchaseShipRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string, @Header("X-Work-From") _workFrom?: string, @Header("X-Work-To") _workTo?: string, @Header("X-Work-Good") _workGood?: string): Promise<PurchaseShipResult> {
     const body = await decodeBody(req, purchaseShipRequestSchema);
     if (body.shipType === "" || body.waypointSymbol === "") {
       throw new TextAnswer(400, "shipType and waypointSymbol are required");
@@ -54,27 +54,27 @@ export class ShipsController extends Controller {
 
   /**
    * Calls SpaceTraders' purchase-cargo, then records the transaction in the history.
-   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
+   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional, and the route of the work in `X-Work-From`, `X-Work-To` and `X-Work-Good`, each optional on its own; all 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
    * @param shipSymbol Ship symbol
    */
   @Tags("ships")
   @Response<HandControlErrorBody>(409, "the ship is on autopilot: take manual control first")
   @Response<HandControlErrorBody>(503, "the autopilot state could not be confirmed, or auth-service could not be asked")
   @Post("ships/{shipSymbol}/purchase")
-  public async purchaseCargo(@Path() shipSymbol: string, @Request() req: ExpressRequest, @Body() _trade?: CargoTransactionRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string): Promise<MarketTransactionResult> {
+  public async purchaseCargo(@Path() shipSymbol: string, @Request() req: ExpressRequest, @Body() _trade?: CargoTransactionRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string, @Header("X-Work-From") _workFrom?: string, @Header("X-Work-To") _workTo?: string, @Header("X-Work-Good") _workGood?: string): Promise<MarketTransactionResult> {
     return await this.tradeCargo(req, "PURCHASE", (gateway, caller, ship, good, units) => gateway.purchaseCargo(caller, ship, good, units));
   }
 
   /**
    * Calls SpaceTraders' sell-cargo, then records the transaction in the history.
-   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
+   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional, and the route of the work in `X-Work-From`, `X-Work-To` and `X-Work-Good`, each optional on its own; all 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
    * @param shipSymbol Ship symbol
    */
   @Tags("ships")
   @Response<HandControlErrorBody>(409, "the ship is on autopilot: take manual control first")
   @Response<HandControlErrorBody>(503, "the autopilot state could not be confirmed, or auth-service could not be asked")
   @Post("ships/{shipSymbol}/sell")
-  public async sellCargo(@Path() shipSymbol: string, @Request() req: ExpressRequest, @Body() _trade?: CargoTransactionRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string): Promise<MarketTransactionResult> {
+  public async sellCargo(@Path() shipSymbol: string, @Request() req: ExpressRequest, @Body() _trade?: CargoTransactionRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string, @Header("X-Work-From") _workFrom?: string, @Header("X-Work-To") _workTo?: string, @Header("X-Work-Good") _workGood?: string): Promise<MarketTransactionResult> {
     return await this.tradeCargo(req, "SELL", (gateway, caller, ship, good, units) => gateway.sellCargo(caller, ship, good, units));
   }
 

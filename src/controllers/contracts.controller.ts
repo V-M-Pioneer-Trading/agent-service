@@ -28,7 +28,7 @@ export class ContractsController extends Controller {
   /**
    * Calls SpaceTraders' accept-contract, then persists the resulting contract state (best effort:
    * a failed write is logged and the answer is still the gateway's).
-   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
+   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional, and the route of the work in `X-Work-From`, `X-Work-To` and `X-Work-Good`, each optional on its own; all 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
    * @param contractId Contract ID
    */
   @Tags("contracts")
@@ -36,13 +36,13 @@ export class ContractsController extends Controller {
   @Response<string>(502, "st-gateway answered with something unreadable")
   @Response<string>(504, "st-gateway did not answer")
   @Post("contracts/{contractId}/accept")
-  public async acceptContract(@Path() contractId: string, @Request() req: ExpressRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string): Promise<ContractAndAgent> {
+  public async acceptContract(@Path() contractId: string, @Request() req: ExpressRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string, @Header("X-Work-From") _workFrom?: string, @Header("X-Work-To") _workTo?: string, @Header("X-Work-Good") _workGood?: string): Promise<ContractAndAgent> {
     return await this.contractStateChange(req, "accept", (gateway, caller, id) => gateway.acceptContract(caller, id));
   }
 
   /**
    * Calls SpaceTraders' fulfill-contract, then persists the resulting contract state.
-   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
+   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional, and the route of the work in `X-Work-From`, `X-Work-To` and `X-Work-Good`, each optional on its own; all 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
    * @param contractId Contract ID
    */
   @Tags("contracts")
@@ -50,7 +50,7 @@ export class ContractsController extends Controller {
   @Response<string>(502, "st-gateway answered with something unreadable")
   @Response<string>(504, "st-gateway did not answer")
   @Post("contracts/{contractId}/fulfill")
-  public async fulfillContract(@Path() contractId: string, @Request() req: ExpressRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string): Promise<ContractAndAgent> {
+  public async fulfillContract(@Path() contractId: string, @Request() req: ExpressRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string, @Header("X-Work-From") _workFrom?: string, @Header("X-Work-To") _workTo?: string, @Header("X-Work-Good") _workGood?: string): Promise<ContractAndAgent> {
     return await this.contractStateChange(req, "fulfill", (gateway, caller, id) => gateway.fulfillContract(caller, id));
   }
 

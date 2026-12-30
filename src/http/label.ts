@@ -1,8 +1,9 @@
 /**
  * @file The work label (meta#474): what a caller says an action was for, in the headers `X-Work-Kind`, `X-Work-Cycle` and
- * optionally `X-Work-Contract`. Headers and not body members: the accept and fulfil routes read no body. Each is 1 to 64
- * printable ASCII characters (0x20-0x7E), sent once; HTTP itself strips spaces at the ends. Stored as sent, never
- * interpreted and never passed to st-gateway.
+ * optionally `X-Work-Contract`, and the route of that work (meta#492) in `X-Work-From`, `X-Work-To` and `X-Work-Good`, each
+ * optional on its own. Headers and not body members: the accept and fulfil routes read no body. Each is 1 to 64 printable
+ * ASCII characters (0x20-0x7E), sent once; HTTP itself strips spaces at the ends. Stored as sent, never interpreted and
+ * never passed to st-gateway.
  */
 
 import type { IncomingMessage } from "node:http";
@@ -30,7 +31,10 @@ export function readLabel(req: IncomingMessage): Label | null {
   const kind = one(req, "X-Work-Kind");
   const cycle = one(req, "X-Work-Cycle");
   const contract = one(req, "X-Work-Contract");
-  if (kind === null && cycle === null && contract === null) return null;
-  if (kind === null || cycle === null) throw new TextAnswer(400, "X-Work-Kind and X-Work-Cycle go together, and X-Work-Contract only with them");
-  return { kind, cycle, contract };
+  const from = one(req, "X-Work-From");
+  const to = one(req, "X-Work-To");
+  const good = one(req, "X-Work-Good");
+  if ([kind, cycle, contract, from, to, good].every((v) => v === null)) return null;
+  if (kind === null || cycle === null) throw new TextAnswer(400, "X-Work-Kind and X-Work-Cycle go together, and the other X-Work headers only with them");
+  return { kind, cycle, contract, from, to, good };
 }

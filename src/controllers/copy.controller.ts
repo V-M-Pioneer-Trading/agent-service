@@ -80,13 +80,13 @@ export class CopyController extends Controller {
    * family of ours is accepted and ignored (the copy is corrected by the next reconcile).
    *
    * An action that moved credits also makes a ledger entry (meta#474).
-   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional; each 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
+   * A work label (`X-Work-Kind` with `X-Work-Cycle`, `X-Work-Contract` optional, and the route of the work in `X-Work-From`, `X-Work-To` and `X-Work-Good`, each optional on its own; all 1-64 printable ASCII characters 0x20-0x7E, sent once) is stored with the ledger entry; without one the action counts as made by hand. An invalid or half label is a 400.
    */
   @Tags("copy")
   @Response<string>(400, "invalid request body, or a member is missing")
   @Response<string>(403, "session lacks fleet:control")
   @Post("copy/apply")
-  public async apply(@Request() req: ExpressRequest, @Body() _action?: CopyApplyRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string): Promise<void> {
+  public async apply(@Request() req: ExpressRequest, @Body() _action?: CopyApplyRequest, @Header("X-Work-Kind") _workKind?: string, @Header("X-Work-Cycle") _workCycle?: string, @Header("X-Work-Contract") _workContract?: string, @Header("X-Work-From") _workFrom?: string, @Header("X-Work-To") _workTo?: string, @Header("X-Work-Good") _workGood?: string): Promise<void> {
     const read = await readBody(req);
     const envelope = decodeRead(read, applyEnvelopeSchema);
     if (envelope.method !== "POST" && envelope.method !== "PATCH") throw new TextAnswer(400, "method must be POST or PATCH");

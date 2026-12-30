@@ -46,7 +46,7 @@ describe("the stored copy's reads are public", () => {
       [
         "GET /api/agent/v1/contracts/:contractId/deliveries",
         "GET /api/agent/v1/transactions",
-        ...["", "/ships", "/kinds", "/contracts", "/cycle"].map((p) => `GET ${API}/earnings${p}`),
+        ...["", "/ships", "/kinds", "/contracts", "/cycle", "/routes"].map((p) => `GET ${API}/earnings${p}`),
         ...COPY_READS.map((p) => `GET ${API}${p.replace("S-1", ":shipSymbol")}`),
       ].sort(),
     );
