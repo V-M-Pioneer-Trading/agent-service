@@ -108,9 +108,10 @@ if (host === undefined) {
       expect([fleet.total.money?.net, ships.ships[0]?.money.net, kinds.kinds[0]?.money.net, contracts.contracts[0]?.sales, cycle.money?.net]).toEqual([7n, 7n, 7n, 7n, 7n]);
       expect([fleet.labelledSince, fleet.buckets[0]?.money?.net, cycle.firstEntryAt]).toEqual(["2026-12-13T01:00:00Z", 7n, "2026-12-13T01:00:00Z"]);
       await earnings.report({ kind: "mining", cycle: "m-1", contract: null, from: "F", to: "M", good: null }, Date.parse("2026-12-13T01:59:00Z"));
-      const all = await Promise.all([earnings.routes("1h"), earnings.routes("6h"), earnings.routes("reset")]);
-      expect(all.map((a) => [a.total?.net, a.rows.length])).toEqual([[7n, 1], [7n, 1], [7n, 1]]);
-      expect(all[2].rows[0]).toMatchObject({ row: "route", from: "F", to: "M", cycles: 1, averageSeconds: 60 });
+      const texts = await Promise.all([earnings.routes("1h"), earnings.routes("6h"), earnings.routes("reset")]);
+      const all = texts.map((t) => JSON.parse(t.toString()) as { total: { net: number } | null; rows: unknown[] });
+      expect(all.map((a) => [a.total?.net, a.rows.length])).toEqual([[7, 1], [7, 1], [7, 1]]);
+      expect(all[2]?.rows[0]).toMatchObject({ row: "route", from: "F", to: "M", cycles: 1, averageSeconds: 60 });
     } finally {
       await sql.close();
     }

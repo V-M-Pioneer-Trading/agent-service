@@ -36,6 +36,13 @@ export class TextAnswer extends Error {
   }
 }
 
+/** A JSON answer already written to text, newline included. */
+export function sendJsonText(res: Response, text: Buffer): void {
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "application/json");
+  res.end(text);
+}
+
 /** net/http's http.Error: text/plain, the message and one newline. */
 export function sendText(res: Response, status: number, message: string | Buffer): void {
   res.statusCode = status;

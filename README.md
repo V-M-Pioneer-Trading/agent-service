@@ -386,14 +386,16 @@ counts. Unlabelled money is `byHand` from the first labelled entry on (`labelled
 **Unexplained** is the sum of the difference entries, in the fleet read only. `hours` is 1 to 168 (default 24 for the fleet,
 6 for ships and kinds; an empty `hours=` takes the default); anything else is a `400`. A contract's `spent` and `net` are `null` unless its accept is in the
 ledger and labelled, and its fulfil, if there is one, labelled too. The reads run one at a time, so they cannot take the
-connections the trades need; at most 20 wait, and one more is a `503` with `Retry-After`.
+connections the trades need; at most 20 wait, and one more is a `503` with `Retry-After`. Who shares a routes read (below)
+counts as one that waits.
 
 **Earnings per route** (meta#492). `GET /earnings/routes?window=1h|6h|reset` answers one row per route `(kind, from, to,
 good)` plus `not-named` (per kind), `by-hand` and `unattributed`; their `net` adds up to the total's. A cycle's entries are all
 in one route: one that names where it goes, then the one that took in most, then the one named last. `stepNet` and
 `stepNetPerHour` hold one number per step (5 min, 30 min or 1 h, newest first). Cycles and their average time come from
 `POST /earnings/cycles` (`{"startedAt": …}` with the label and route headers, `204`, also when nothing is stored: already
-known, no running ledger, or begun before it counted). Callers of one window share one read.
+known, no running ledger, or begun before it counted). Callers of one window share one read and get the same bytes; each of
+them counts against the limit of 20 above.
 
 A rollback needs nothing for the ledger: the previous image ignores its tables. What it handled meanwhile shows up as one
 difference.
@@ -419,7 +421,7 @@ ever needed to differ between environments.
 | answer window | 30s | `src/ledger/window.ts` | How long after a read a late answer is still held against it |
 | earnings window | 168 h | `src/ledger/earnings.ts` | Most `hours` an earnings read takes (one universe) |
 | hour windows per statement | 24 | `src/ledger/earnings.ts` | The fleet read's one statement text, sent as often as `hours` needs |
-| earnings reads waiting | 20 | `src/ledger/earnings.ts` | Behind the one under way; one more is a `503` with `Retry-After: 1` |
+| earnings reads waiting | 20 | `src/ledger/earnings.ts` | Callers behind the read under way, those sharing a routes read included; one more is a `503` with `Retry-After: 1` |
 | introspection answer | 64 KiB | clerk-client | auth-service's answer; anything larger is a `503` |
 | default / max `limit` | 100 / 1000 | `src/controllers/history.controller.ts` | `GET /transactions` page size and ceiling |
 | `headersTimeout` / `requestTimeout` | 10s / 30s | `src/server.ts` | Slow inbound clients |

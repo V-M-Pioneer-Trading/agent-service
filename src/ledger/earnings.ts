@@ -13,15 +13,18 @@
  * read takes a single connection: inside its transaction only `tx` is used.
  *
  * The routes read (meta#492) is folded in `routes.ts`; callers of one window share the read that is waiting or under way, so
- * the queue holds at most one per window. A finished cycle's report (`report`) is no read: it takes no turn in the queue.
+ * the queue holds at most one per window. One who joins counts against the same limit as a read that waits, and its answer is
+ * written to text once for all of them, so a flood neither grows without bound nor serialises the same answer over and over.
+ * A finished cycle's report (`report`) is no read: it takes no turn in the queue.
  */
 
 import { Mutex } from "../copy/mutex";
 import { rfc3339OfMillis as rfc3339 } from "../db/time";
 import { CallerGone } from "../gateway/client";
+import { stringifyJson } from "../gateway/json";
 import { TextAnswer } from "../http/json";
 import type { Label } from ".";
-import { rangeOf, routesOf, type RoutesEarnings, type RoutesWindow } from "./routes";
+import { rangeOf, routesOf, type RoutesWindow } from "./routes";
 import type { LedgerRow, LedgerStore, RouteCycle, RouteEntry, SumKey, SumRow, TimeRange } from "./store";
 
 /** The longest window a read takes: one universe, a week. */
@@ -203,7 +206,7 @@ export class Earnings {
   /** Entries never change, so the first labelled one is asked for only until there is one. */
   private labelledSince: number | null = null;
   /** The routes read waiting or under way, per window, and whether each of its callers has left. */
-  private readonly shared = new Map<RoutesWindow, { readonly result: Promise<RoutesEarnings>; readonly callers: Gone[] }>();
+  private readonly shared = new Map<RoutesWindow, { readonly result: Promise<Buffer>; readonly callers: Gone[] }>();
 
   constructor(deps: EarningsDeps) {
     this.store = deps.store;
@@ -211,10 +214,15 @@ export class Earnings {
     this.clock = deps.clock ?? Date.now;
   }
 
-  /** `gone` says whether the caller has left: such a read is dropped when its turn comes, before it asks MySQL anything. */
-  private async read<T>(gone: Gone, fn: (view: View) => Promise<T>): Promise<T> {
+  /** Counts one more who waits for a read, or refuses it with a 503. */
+  private enter(): void {
     if (this.reads > MAX_WAITING_READS) throw new TextAnswer(503, "too many earnings reads are waiting: try again", { "Retry-After": String(BUSY_RETRY_AFTER_SECONDS) });
     this.reads++;
+  }
+
+  /** `gone` says whether the caller has left: such a read is dropped when its turn comes, before it asks MySQL anything. */
+  private async read<T>(gone: Gone, fn: (view: View) => Promise<T>): Promise<T> {
+    this.enter();
     try {
       return await this.queue.run(async () => {
         if (gone()) throw new CallerGone();
@@ -286,18 +294,25 @@ export class Earnings {
     });
   }
 
-  routes(window: RoutesWindow, gone: Gone = STAYS): Promise<RoutesEarnings> {
+  /** The answer as the JSON text to send, the same bytes for every caller who shares the read. */
+  async routes(window: RoutesWindow, gone: Gone = STAYS): Promise<Buffer> {
     const running = this.shared.get(window);
     if (running !== undefined) {
+      this.enter();
       running.callers.push(gone);
-      return running.result;
+      try {
+        return await running.result;
+      } finally {
+        this.reads--;
+      }
     }
     const callers = [gone];
     const result = this.read(
       () => callers.every((left) => left()),
       async (view) => {
         const data = await view.routeData(rangeOf(window, view.now));
-        return routesOf({ window, now: view.now, countsSince: view.ledger?.countsSince ?? null, labelledSince: view.labelledSince, ...data });
+        const answer = routesOf({ window, now: view.now, countsSince: view.ledger?.countsSince ?? null, labelledSince: view.labelledSince, ...data });
+        return Buffer.from(`${stringifyJson(answer)}\n`);
       },
     ).finally(() => this.shared.delete(window));
     this.shared.set(window, { result, callers });

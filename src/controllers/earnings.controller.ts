@@ -2,7 +2,7 @@ import { Body, Controller, Get, Header, Post, Query, Request, Response, Route, S
 import type { Request as ExpressRequest, Response as ExpressResponse } from "express";
 import { struct, time } from "../gateway/decode";
 import { decodeBody } from "../http/body";
-import { TextAnswer } from "../http/json";
+import { sendJsonText, TextAnswer } from "../http/json";
 import { isLabelValue, readLabel } from "../http/label";
 import { instantOfTime } from "../db/time";
 import { atoi, Query as GoQuery, rawQueryOf } from "../http/query";
@@ -91,7 +91,7 @@ export class EarningsController extends Controller {
    * Earnings per route over a window: `1h` (steps of 5 min), `6h` (30 min) or `reset`, every entry of the current ledger
    * (1 h, the oldest step shorter). A route is kind, from, to and good as the work label named them; a cycle's entries are all
    * in one route. `not-named` (per kind), `by-hand` and `unattributed` hold the rest, so the rows' `net` adds up to the total's.
-   * `netPerHour` is over the counted time. Callers of one window share one read.
+   * `netPerHour` is over the counted time. Callers of one window share one read, and count against the limit of 20 waiting.
    * @param _window `1h`, `6h` or `reset`
    */
   @Tags("earnings")
@@ -100,7 +100,10 @@ export class EarningsController extends Controller {
   public async getRouteEarnings(@Request() req: ExpressRequest, @Query("window") _window?: string): Promise<RoutesEarnings> {
     const window = new GoQuery(rawQueryOf(req.url)).get("window").toString("latin1");
     if (!isRoutesWindow(window)) throw new TextAnswer(400, "window must be 1h, 6h or reset");
-    return await answer<RoutesEarnings>(req, await earningsOf(req).routes(window, goneOf(req)));
+    const text = await earningsOf(req).routes(window, goneOf(req));
+    sendJsonText(req.res as ExpressResponse, text);
+    // Sent, so tsoa writes nothing; the type is what the spec says.
+    return undefined as unknown as RoutesEarnings;
   }
 
   /**

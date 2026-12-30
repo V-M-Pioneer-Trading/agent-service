@@ -126,7 +126,9 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   report (names `to` before none, then most income, then named last) and never looks at the kind. The rest is `not-named` (per
   kind), `by-hand`, `unattributed`. Rows and total come from one pass over one list, so they add up. Here the rows go to Node
   and are folded there, not summed in SQL (one statement was six times slower on a week, and the rule stays in one place).
-  Callers of one window share the read that waits or runs, so at most three are queued.
+  Callers of one window share the read that waits or runs, so at most three are queued. One who joins counts against
+  `MAX_WAITING_READS` like a waiting read (else 503), and the answer is written to JSON once, inside the read: every caller
+  gets those bytes (serialising per caller, back to back, held up the trades for seconds).
   **Finished cycles** (`POST /earnings/cycles`, `fleet:control`, body `startedAt`, the label and route in the same headers): one
   row in `ledger_cycle` per cycle and ledger, the finish being when it was received, the first report kept. It asks nobody,
   writes no entry and takes neither the copy's mutex nor the earnings queue. 204 and nothing stored without a running ledger,
@@ -271,8 +273,9 @@ Stated so a violation is recognisable in review:
 after a slow MySQL ping loop), then the database (pool, ping with retry, migrate), the gateway address (read
 once), the route policy, and only then bind `PORT` (default 80).
 
-**Migration order:** create tables, widen columns, create indexes. Widening precedes indexing so an index is
-never built on a column about to be rebuilt.
+**Migration order:** create tables, widen columns (`WIDENED_COLUMNS`), add columns (`ADDED_COLUMNS`), create indexes
+(`INDEXES`). Widening precedes indexing so an index is never built on a column about to be rebuilt; an added column exists
+before an index on it.
 
 **A write request:** ask auth-service (once), check scope, read and validate the body, call the gateway (session
 forwarded), persist, respond. The upstream call is the point of no return; nothing after it may return an error status.
@@ -344,8 +347,8 @@ timing without a two-orders-of-magnitude margin.
   answer members the entry needs, add the type to `MovementType` and, if it pays us or is an investment, to `INCOME` or
   `INVESTMENT` (`ledger/index.ts`), and a case in `testSupport/ledgerScenarios.ts`.
 * **A new transaction type:** add it to the list the `?type=` filter, its error message and the spec enum derive from.
-* **A new table or column:** `CREATE TABLE IF NOT EXISTS` in `db/migrate.ts`, a guarded entry in `WIDENED_COLUMNS`
-  or `INDEXES` for existing databases. Money columns are `BIGINT`; time columns are read back as UTC.
+* **A new table or column:** `CREATE TABLE IF NOT EXISTS` in `db/migrate.ts`; for existing databases a nullable column in
+  `ADDED_COLUMNS`, a wider type in `WIDENED_COLUMNS`, an index in `INDEXES`. Money columns are `BIGINT`; time columns are read back as UTC.
 * **A new config value:** read it once at startup in `config.ts`, never per request, and add it to the README's table.
 * **A new tunable:** a named constant with a comment saying what it bounds, plus a row in the README's table.
 * **A new dependency:** a line in `allowed-dependencies.txt`, justified in the PR; `npm ci --ignore-scripts` only. Any lockfile change (a new or upgraded package, a moved dev flag) also needs `npm run snapshot:deps` and the resulting `dependency-snapshot.txt` diff committed: `check:deps` compares every lockfile entry with it. The shared lint config is the one other release tarball (`devDependencies`, v1.1.0+); a bump is `npm install --save-dev <release URL>` and then `npm run lint`.

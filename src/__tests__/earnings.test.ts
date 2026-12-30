@@ -3,6 +3,7 @@ import path from "node:path";
 import { Earnings } from "../ledger/earnings";
 import { SqlLedgerStore } from "../ledger/store";
 import { FakeSql } from "../testSupport/fakeSql";
+import { MemoryLedgerStore } from "../testSupport/memoryLedgerStore";
 
 describe("the earnings statements", () => {
   it("the fleet read sends the same SQL text for any number of hours, as often as it needs", async () => {
@@ -15,6 +16,15 @@ describe("the earnings statements", () => {
     const [one] = await sent(1);
     expect(one?.match(/SUM\(/g)).toHaveLength(24);
     expect([await sent(1), await sent(24), await sent(25), await sent(168)]).toEqual([[one], [one], [one, one], Array<unknown>(7).fill(one)]);
+  });
+});
+
+describe("the routes read that callers share", () => {
+  it("is serialised once: every caller gets the same bytes", async () => {
+    const earnings = new Earnings({ store: new MemoryLedgerStore(), agent: () => Promise.resolve(null), clock: () => Date.parse("2026-12-13T12:00:00Z") });
+    const [first, second] = await Promise.all([earnings.routes("1h"), earnings.routes("1h")]);
+    expect(second).toBe(first);
+    expect(first.toString()).toMatch(/^\{"countsSince":null,.*"rows":\[\]\}\n$/);
   });
 });
 

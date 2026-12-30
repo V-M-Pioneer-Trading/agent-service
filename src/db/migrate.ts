@@ -1,8 +1,8 @@
 /**
  * @file The schema and its idempotent migration: the former Go service's src/db/db.go (deleted in agent-service#38; `git show 65bb4b2:src/db/db.go`), statement for statement, so a
  * database written by the Go image is read and written by this one and the other way round.
- * The schema does not change.
- * What this service added since is additive only: new tables, new nullable columns, new indexes.
+ * Those statements stay as they were; what this service added since is additive only: new tables, new nullable columns, new
+ * indexes.
  *
  * `Migrate` runs on every boot (invariant 7): every statement is `IF NOT EXISTS` or guarded by an
  * information_schema lookup. Order: create tables, widen columns, add columns, create indexes: widening must

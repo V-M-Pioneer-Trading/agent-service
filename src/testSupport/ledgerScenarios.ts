@@ -1243,7 +1243,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
           rows: Row[];
         }
         const WINDOWS = ["1h", "6h", "reset"] as const;
-        const routes = async (window: (typeof WINDOWS)[number]): Promise<Routes> => (await read(`/routes?window=${window}`)) as never;
+        const routes = async (window: (typeof WINDOWS)[number]): Promise<Routes> => (await read(`/routes?window=${window}`)) as never;
         /** Each row as its key, net and finished cycles. */
         const nets = (answer: Routes): unknown[] => answer.rows.map((r) => [r.row, r.kind, r.from, r.to, r.money?.net ?? null, r.cycles]);
         const sum = (values: (number | null | undefined)[]): number => values.reduce<number>((a, v) => a + (v ?? 0), 0);
@@ -1559,7 +1559,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
           });
         });
 
-        it("callers of one window share one read, and no number of them is turned away", async () => {
+        it("callers of one window share one read, and count against the same limit as the reads", async () => {
           await act("sell", 100, mining("m-1", "M1"));
           const release = h.hold();
           const server = h.app.listen(0);
@@ -1567,18 +1567,28 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
             let arrived = 0;
             server.on("request", () => arrived++);
             const get = (window: string) => request(server).get(`${API}/earnings/routes?window=${window}`).then((r) => r);
-            const reads = Array.from({ length: MAX_WAITING_READS + 5 }, () => get("1h"));
             const other = get("6h");
+            while (arrived < 1) await new Promise(setImmediate);
+            // The 6h read is under way, so 20 of these fit behind it: one as the 1h read, 19 that join it.
+            const reads = Array.from({ length: MAX_WAITING_READS + 5 }, () => get("1h"));
             while (arrived < reads.length + 1) await new Promise(setImmediate);
             await new Promise(setImmediate);
+            // A trade in the middle of the flood waits for none of it.
+            await act("sell", 5);
             release();
             const answers = await Promise.all(reads);
-            expect(new Set(answers.map((a) => `${String(a.status)} ${a.text}`)).size).toBe(1);
-            expect((await other).body).toMatchObject({ total: { net: 100 } });
+            const served = answers.filter((a) => a.status === 200);
+            const refused = answers.filter((a) => a.status === 503);
+            expect([served.length, refused.length]).toEqual([MAX_WAITING_READS, 5]);
+            expect(new Set(served.map((a) => a.text)).size).toBe(1);
+            expect(served[0]?.headers["content-type"]).toBe("application/json");
+            expect(new Set(refused.map((a) => a.headers["retry-after"]))).toEqual(new Set(["1"]));
+            expect((await other).status).toBe(200);
             expect(h.begun.reads).toBe(2);
           } finally {
             server.close();
           }
+          // The places are free again.
           await routes("1h");
           expect(h.begun.reads).toBe(3);
         });
