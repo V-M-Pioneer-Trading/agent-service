@@ -1,16 +1,15 @@
 /**
- * @file The limit on a public read of our own database (meta#475, meta#517). The reads of one queue run one at a time, so
- * they hold one pool connection, never all of them, and the trades get theirs. Only `MAX_WAITING_READS` wait behind it, so a
- * flood cannot grow the queue until the process is out of memory.
+ * @file The limit on a public read of our own database (meta#475, meta#517): the reads of one queue run one at a time, and
+ * only `MAX_WAITING_READS` wait behind the one under way.
  */
 
 import { Mutex } from "../copy/mutex";
 import { CallerGone } from "../gateway/client";
 import { TextAnswer } from "./json";
 
-/** The most reads that wait behind the one under way; one more is a 503 at once. Bounds the memory and the wait of the queue. */
+/** The most reads that wait behind the one under way; one more is a 503 at once. */
 export const MAX_WAITING_READS = 20;
-/** `Retry-After` of that 503: a queue holds little more than a second of the longest reads. */
+/** `Retry-After` of that 503, in seconds. */
 const BUSY_RETRY_AFTER_SECONDS = 1;
 
 /** Whether the caller of a read has left. */

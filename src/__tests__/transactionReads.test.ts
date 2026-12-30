@@ -51,7 +51,7 @@ async function listen(app: ReturnType<typeof createTestApp>["app"]): Promise<{ s
   };
 }
 
-describe("GET /transactions under load", () => {
+describe("the limit of GET /transactions", () => {
   let h: ReturnType<typeof held>;
   let server: Server;
   let arrived: (n: number) => Promise<void>;
@@ -82,7 +82,7 @@ describe("GET /transactions under load", () => {
     expect(await statuses(reads)).toEqual(Array<number>(PLACES).fill(200));
   });
 
-  it("does not hold up a sale", async () => {
+  it("lets a sale through while reads wait", async () => {
     const reads = many(PLACES);
     await arrived(PLACES);
     h.game.script["POST /proxy/my/ships/S-1/sell"] = JSON.stringify({ data: { agent: agent("MINE", 1100), transaction: { shipSymbol: "S-1", waypointSymbol: "W", tradeSymbol: "IRON", type: "SELL", units: 1, pricePerUnit: 100, totalPrice: 100, timestamp: "2026-12-13T12:00:00Z" } } });
