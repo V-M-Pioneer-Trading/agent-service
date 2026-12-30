@@ -11,6 +11,7 @@ Verified against 0502eba 2026-10-29.
 - Outbound HTTP, sole door: `src/gateway/client.ts` (`GatewayClient`); schemas `src/gateway/schema.ts`.
 - SQL, sole mysql2 importer: `src/db/sql.ts:24`; DDL `src/db/migrate.ts`; startup wait `src/db/setup.ts`.
 - Best-effort history writes: `src/persistence.ts`.
+- Money ledger (meta#474): `src/ledger/`; public earnings reads `src/ledger/earnings.ts` (meta#475), per route `src/ledger/routes.ts` (meta#492); tables `ledger`, `ledger_entry`, `ledger_cycle`. `CLAUDE.md` "The money ledger".
 - HTTP artefacts (Go mux compat, body, query, cors): `src/http/`.
 - Swagger UI over `openapi.json`: `src/swagger.ts`.
 - src/generated/ is tsoa output, gitignored `.gitignore:3`, made by `scripts/codegen.cjs:9-14` (adds `// @ts-nocheck`).

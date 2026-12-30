@@ -435,6 +435,8 @@ ever needed to differ between environments.
 | hour windows per statement | 24 | `src/ledger/earnings.ts` | The fleet read's one statement text, sent as often as `hours` needs |
 | reads waiting, per queue | 20 | `src/http/readQueue.ts` | Earnings reads (callers sharing a routes read included), `GET /transactions` with the deliveries reads, and `GET /rank`, each behind its one under way; one more is a `503` with `Retry-After: 1` |
 | copy reads waiting | 40 | `src/http/readQueue.ts` | The public reads of the stored copy |
+| rank walk interval | 1 h (looked at every 5 min, first after 1 min) | `src/rank/index.ts` | At most one walk of `GET /agents` an hour, failed ones included; none begins while a call waits in st-gateway's queues |
+| rank walk size | 20 per page, 50 pages | `src/rank/index.ts` | Most agents a walk reads (1000); with more, or with one missed, it stores nothing |
 | introspection answer | 64 KiB | clerk-client | auth-service's answer; anything larger is a `503` |
 | default / max `limit` | 100 / 1000 | `src/controllers/history.controller.ts` | `GET /transactions` page size and ceiling |
 | `headersTimeout` / `requestTimeout` | 10s / 30s | `src/server.ts` | Slow inbound clients |
