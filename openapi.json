@@ -1689,7 +1689,7 @@
               }
             ],
             "nullable": true,
-            "description": "The request body the action was sent with (transfer and deliver need it); null when it had none."
+            "description": "The request body the action was sent with (transfer, deliver and construction supply need it); null when it had none."
           },
           "data": {
             "$ref": "#/components/schemas/Record_string.unknown_",

@@ -68,7 +68,7 @@ export interface Action {
   readonly method: "POST" | "PATCH";
   /** On the path without its query; group 1 is the ship symbol, the contract id or the waypoint symbol, percent-encoded. */
   readonly pattern: RegExp;
-  /** The answer's `data`, and (for deliver and transfer) the request body, as the parts need them. */
+  /** The answer's `data`, and (for deliver, transfer and construction supply) the request body, as the parts need them. */
   readonly data: Schema;
   readonly body?: Schema;
   /** The members of `data` only the ledger reads, when the movement needs them. */
