@@ -75,7 +75,7 @@ function pool() {
 }
 
 describe("the pool options", () => {
-  it("pin the DSN of the Go service: utf8mb4, UTC, big numbers as strings, dates as text, 10 connections, 10 idle", () => {
+  it("pin the DSN of the Go service: utf8mb4, UTC, big numbers as strings, dates as text, 16 connections, 16 idle", () => {
     const o = poolOptions(config);
     expect(o).toMatchObject({
       host: "db",
@@ -88,13 +88,13 @@ describe("the pool options", () => {
       supportBigNumbers: true,
       bigNumberStrings: true,
       dateStrings: true,
-      connectionLimit: 10,
-      maxIdle: 10,
+      connectionLimit: 16,
+      maxIdle: 16,
       waitForConnections: true,
       enableKeepAlive: true,
       allowPublicKeyRetrieval: true,
     });
-    expect(MAX_OPEN_CONNS).toBe(10);
+    expect(MAX_OPEN_CONNS).toBe(16);
     expect(CONN_MAX_LIFETIME_MS).toBe(180_000);
   });
 

@@ -6,7 +6,7 @@ import { segmentFromEnd } from "../http/muxCompat";
 import { atoi, Query as GoQuery, rawQueryOf } from "../http/query";
 import { textOrBytes } from "../persistence";
 import type { Delivery, Transaction, TransactionType } from "./models";
-import { answer, goneOf, historyOf, transactionReadsOf } from "./support";
+import { answer, goneOf, historyOf, historyReadsOf } from "./support";
 
 /** limit: the default, and the most one answer holds. */
 export const DEFAULT_TRANSACTION_LIMIT = 100;
@@ -21,20 +21,22 @@ export const MAX_TRANSACTION_LIMIT = 1000;
 @Response<string>(503, "a token was presented and auth-service could not be asked")
 export class HistoryController extends Controller {
   /**
-   * The recorded deliveries of a contract, oldest first.
+   * The recorded deliveries of a contract, oldest first. The same queue as `GET /transactions`.
    * @param contractId Contract ID
    */
   @Tags("contracts")
   @Response<string>(500, "failed to load deliveries")
+  @Response<string>(503, "too many history reads are waiting (then Retry-After says when to ask again), or auth-service could not be asked")
   @Get("contracts/{contractId}/deliveries")
   public async getDeliveries(@Path() contractId: string, @Request() req: ExpressRequest): Promise<Delivery[]> {
-    let rows;
-    try {
-      // The id is matched by MySQL, under its collation (case and accents are ignored), never in this process.
-      rows = await historyOf(req).deliveriesForContract(textOrBytes(segmentFromEnd(req, 1)));
-    } catch (err) {
-      throw new TextAnswer(500, `failed to load deliveries: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    const rows = await historyReadsOf(req).run(goneOf(req), async () => {
+      try {
+        // The id is matched by MySQL, under its collation (case and accents are ignored), never in this process.
+        return await historyOf(req).deliveriesForContract(textOrBytes(segmentFromEnd(req, 1)));
+      } catch (err) {
+        throw new TextAnswer(500, `failed to load deliveries: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
     return await answer<Delivery[]>(req, rows);
   }
 
@@ -47,8 +49,8 @@ export class HistoryController extends Controller {
    * these parameters are documented only: nothing validates them before the handler runs. A bad `type`
    * is reported before a bad `limit`; both are 400 and need no session.
    *
-   * The same limit as the earnings reads, in a queue of its own: one read at a time, at most 20 waiting, then 503 with
-   * `Retry-After`.
+   * The same limit as the earnings reads, in a queue it shares with the deliveries reads: one read at a time, at most 20
+   * waiting, then 503 with `Retry-After`.
    * @param _shipSymbol Filter by ship symbol
    * @param _type Filter by transaction type
    * @isInt _limit
@@ -57,7 +59,7 @@ export class HistoryController extends Controller {
   @Tags("ships")
   @Response<string>(400, "invalid query parameter")
   @Response<string>(500, "failed to load transactions")
-  @Response<string>(503, "too many transaction reads are waiting (then Retry-After says when to ask again), or auth-service could not be asked")
+  @Response<string>(503, "too many history reads are waiting (then Retry-After says when to ask again), or auth-service could not be asked")
   @Get("transactions")
   public async getTransactions(
     @Request() req: ExpressRequest,
@@ -85,7 +87,7 @@ export class HistoryController extends Controller {
       count = Number(parsed < BigInt(MAX_TRANSACTION_LIMIT) ? parsed : BigInt(MAX_TRANSACTION_LIMIT));
     }
 
-    const rows = await transactionReadsOf(req).run(goneOf(req), async () => {
+    const rows = await historyReadsOf(req).run(goneOf(req), async () => {
       try {
         return await historyOf(req).listTransactions({ shipSymbol: textOrBytes(query.get("shipSymbol")), type: wanted, limit: count });
       } catch (err) {

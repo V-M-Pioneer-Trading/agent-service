@@ -11,7 +11,7 @@ import { lastSegmentOf } from "../http/muxCompat";
 import { atoi, Query as GoQuery, rawQueryOf } from "../http/query";
 import { utf8 } from "../persistence";
 import type { Agent, Contract, CopyApplyRequest, CopyDifference, CopyReconciled, CopyStatus, Ship } from "./models";
-import { answer, callerOf, copyOf } from "./support";
+import { answer, callerOf, copyOf, copyRead } from "./support";
 
 /** The ledger's members of the answer (meta#474), or null: they never cost the copy its update. */
 function readMoney(read: BodyRead, schema: Schema): unknown {
@@ -29,6 +29,8 @@ function readMoney(read: BodyRead, schema: Schema): unknown {
  *
  * With no copy yet (nothing reconciled), a read is a 503 with `Retry-After`, never an empty list. The live reads
  * (`/agent`, `/ships`, `/contracts`, ...) are unchanged and still ask the game.
+ *
+ * The public reads of the copy share one queue (meta#533): one at a time, at most 40 waiting, then 503 with `Retry-After`.
  */
 @Route("api/agent/v1")
 @Response<string>(401, "no verified session")
@@ -36,9 +38,10 @@ function readMoney(read: BodyRead, schema: Schema): unknown {
 export class CopyController extends Controller {
   /** When the copy was last reconciled, whether a reconcile runs, when this process started, and the newest difference. */
   @Tags("copy")
+  @Response<string>(503, "too many copy reads are waiting (then Retry-After says when to ask again), or auth-service could not be asked")
   @Get("copy")
   public async getCopy(@Request() req: ExpressRequest): Promise<CopyStatus> {
-    return await answer<CopyStatus>(req, await copyOf(req).status());
+    return await answer<CopyStatus>(req, await copyRead(req, () => copyOf(req).status()));
   }
 
   /**
@@ -61,6 +64,7 @@ export class CopyController extends Controller {
    */
   @Tags("copy")
   @Response<string>(400, "after is not a non-negative integer")
+  @Response<string>(503, "too many copy reads are waiting (then Retry-After says when to ask again), or auth-service could not be asked")
   @Get("copy/differences")
   public async getDifferences(@Request() req: ExpressRequest, @Query("after") _after?: number): Promise<CopyDifference[]> {
     const raw = new GoQuery(rawQueryOf(req.url)).get("after");
@@ -70,7 +74,7 @@ export class CopyController extends Controller {
       if (parsed === null || parsed < 0n) throw new TextAnswer(400, "after must be a non-negative integer");
       after = parsed;
     }
-    return await answer<CopyDifference[]>(req, await copyOf(req).differences(after));
+    return await answer<CopyDifference[]>(req, await copyRead(req, () => copyOf(req).differences(after)));
   }
 
   /**
@@ -109,19 +113,19 @@ export class CopyController extends Controller {
 
   /** The agent, as the copy has it. */
   @Tags("copy")
-  @Response<string>(503, "no copy yet: Retry-After says when to ask again")
+  @Response<string>(503, "no copy yet or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked")
   @Get("copy/agent")
   public async getCopyAgent(@Request() req: ExpressRequest): Promise<Agent> {
-    return await answer<Agent>(req, await copyOf(req).read.agent());
+    return await answer<Agent>(req, await copyRead(req, () => copyOf(req).read.agent()));
   }
 
   /** Every ship, in the game's order. A ship that has arrived is in orbit at its destination, a cooldown counts down. */
   @Tags("copy")
-  @Response<string>(503, "no copy yet: Retry-After says when to ask again")
+  @Response<string>(503, "no copy yet or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked")
   @Get("copy/ships")
   public async getCopyShips(@Request() req: ExpressRequest): Promise<Ship[]> {
     const copy = copyOf(req);
-    return await answer<Ship[]>(req, await copy.read.ships(copy.now()));
+    return await answer<Ship[]>(req, await copyRead(req, () => copy.read.ships(copy.now())));
   }
 
   /**
@@ -130,21 +134,21 @@ export class CopyController extends Controller {
    */
   @Tags("copy")
   @Response<string>(404, "ship not found")
-  @Response<string>(503, "no copy yet: Retry-After says when to ask again")
+  @Response<string>(503, "no copy yet or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked")
   @Get("copy/ships/{shipSymbol}")
   public async getCopyShip(@Path() shipSymbol: string, @Request() req: ExpressRequest): Promise<Ship> {
     const symbol = utf8(lastSegmentOf(req));
     const copy = copyOf(req);
-    const ship = symbol === null ? null : await copy.read.ship(symbol, copy.now());
+    const ship = symbol === null ? null : await copyRead(req, () => copy.read.ship(symbol, copy.now()));
     if (ship === null) throw new TextAnswer(404, "ship not found");
     return await answer<Ship>(req, ship);
   }
 
   /** Every contract, in the game's order. */
   @Tags("copy")
-  @Response<string>(503, "no copy yet: Retry-After says when to ask again")
+  @Response<string>(503, "no copy yet or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked")
   @Get("copy/contracts")
   public async getCopyContracts(@Request() req: ExpressRequest): Promise<Contract[]> {
-    return await answer<Contract[]>(req, await copyOf(req).read.contracts());
+    return await answer<Contract[]>(req, await copyRead(req, () => copyOf(req).read.contracts()));
   }
 }

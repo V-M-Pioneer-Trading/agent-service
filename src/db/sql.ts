@@ -9,7 +9,7 @@
  *
  *  - the session time zone is UTC: `SET time_zone='+00:00'` on every new connection (the DSN's
  *    `time_zone` parameter does the same), and times travel as UTC text (time.ts);
- *  - at most 10 connections, 10 idle, none older than 3 minutes. mysql2's pool has no lifetime,
+ *  - at most 16 connections, 16 idle, none older than 3 minutes. mysql2's pool has no lifetime,
  *    so it is checked when a connection is taken: an older one is closed and another taken, which
  *    is also when database/sql notices (a connection that outlives the server's idea of it is a
  *    spurious "invalid connection" on the next query);
@@ -47,7 +47,8 @@ export interface Sql {
 
 /** MySQL drops idle connections after wait_timeout (8h by default, far lower behind most proxies). Recycling well inside that avoids the spurious "invalid connection". */
 export const CONN_MAX_LIFETIME_MS = 3 * 60 * 1000;
-export const MAX_OPEN_CONNS = 10;
+/** Room for one read of every public queue, for the services' own reads beside them, and then still for the trades (meta#533). */
+export const MAX_OPEN_CONNS = 16;
 
 /** The pool options for a configuration. Exported so a test can pin them. */
 export function poolOptions(config: MySqlConfig): mysql.PoolOptions {

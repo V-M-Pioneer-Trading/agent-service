@@ -14,7 +14,9 @@ import type { ReadQueue } from "../http/readQueue";
 
 export const GATEWAY_LOCAL = "gateway";
 export const HISTORY_LOCAL = "history";
-export const TRANSACTION_READS_LOCAL = "transactionReads";
+export const HISTORY_READS_LOCAL = "historyReads";
+export const COPY_READS_LOCAL = "copyReads";
+export const SERVICE_EARNINGS_LOCAL = "serviceEarnings";
 export const ERROR_LOG_LOCAL = "errorLog";
 export const COPY_LOCAL = "copy";
 export const EARNINGS_LOCAL = "earnings";
@@ -30,6 +32,21 @@ export const copyOf = (req: Request): Copy => req.app.locals[COPY_LOCAL] as Copy
 /** The reads of the money ledger (the app was built with them). */
 export const earningsOf = (req: Request): Earnings => req.app.locals[EARNINGS_LOCAL] as Earnings;
 
+/**
+ * Whether the request came in through the edge proxy (meta#533): the edge proxy marks what it passes on with
+ * `X-Forwarded-For` (an empty value counts), and the services' own calls carry none. The edge must keep setting it.
+ * It decides only where a read waits, never who may read.
+ */
+export const isPublicRead = (req: Request): boolean => req.headers["x-forwarded-for"] !== undefined;
+
+/** A read of the stored copy: a public one takes its turn in the copy's queue, a service's own runs at once. */
+export function copyRead<T>(req: Request, read: () => Promise<T>): Promise<T> {
+  return isPublicRead(req) ? (req.app.locals[COPY_READS_LOCAL] as ReadQueue).run(goneOf(req), read) : read();
+}
+
+/** The fleet's earnings (`GET /earnings`): the services' own reads queue apart from the public ones. */
+export const fleetEarningsOf = (req: Request): Earnings => (isPublicRead(req) ? earningsOf(req) : (req.app.locals[SERVICE_EARNINGS_LOCAL] as Earnings));
+
 /** Our rank among all agents (the app was built with it). */
 export const rankOf = (req: Request): Rank => req.app.locals[RANK_LOCAL] as Rank;
 
@@ -42,8 +59,8 @@ export const goneOf = (req: Request) => (): boolean => req.socket.destroyed;
 /** The history tables (the app was built with them). */
 export const historyOf = (req: Request): HistoryStore => req.app.locals[HISTORY_LOCAL] as HistoryStore;
 
-/** The queue of `GET /transactions`, its own: these reads and the earnings reads do not push each other out. */
-export const transactionReadsOf = (req: Request): ReadQueue => req.app.locals[TRANSACTION_READS_LOCAL] as ReadQueue;
+/** The queue of `GET /transactions` and the deliveries reads, its own: these and the other public reads do not push each other out. */
+export const historyReadsOf = (req: Request): ReadQueue => req.app.locals[HISTORY_READS_LOCAL] as ReadQueue;
 
 /** Where a failed best-effort write is logged (Go's log.Printf). */
 export const errorLogOf = (req: Request): ((line: string) => void) => req.app.locals[ERROR_LOG_LOCAL] as (line: string) => void;
