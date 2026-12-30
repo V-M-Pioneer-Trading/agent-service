@@ -1,8 +1,8 @@
 /**
  * @file The reconcile (meta#297): compare the copy with the game, take the game's value, and record what differed.
  *
- * The only code that reads the game for the copy, and it runs only when asked (`POST /copy/reconcile`): this service never calls
- * the game by itself. Cost for N ships and M contracts: ceil(N/20) + ceil(M/20) + 1 requests.
+ * The only code that reads the game for the copy, and it runs only when asked (`POST /copy/reconcile`): no reconcile starts by
+ * itself (the one game read this service makes by itself is the rank's, rank/index.ts). Cost for N ships and M contracts: ceil(N/20) + ceil(M/20) + 1 requests.
  *
  *  - The agent is read first, then ships, then contracts, each list walked from `?page=1&limit=20`. The walk has no page cap and
  *    cannot loop: items are deduplicated by id, it stops at an empty page or a page that adds no new id, and when fewer distinct

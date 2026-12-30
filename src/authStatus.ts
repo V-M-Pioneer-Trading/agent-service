@@ -1,6 +1,7 @@
 /**
  * @file The game's reset date, asked of auth-service (`GET /auth/v1/status`, public), for the money ledger (meta#474): a later
- * date means a new universe. Read by a reconcile only, never at start and never on a timer. No retry; every failure is
+ * date means a new universe. The next predicted reset comes with it (meta#525).
+ * Read by a reconcile only, never at start and never on a timer. No retry; every failure is
  * "unknown", never an error. It never calls SpaceTraders.
  */
 
@@ -24,15 +25,25 @@ export function statusUrlFrom(introspectionUrl: string): string | null {
   return url.toString();
 }
 
+/** What one status read said of the universe: its reset date and the next predicted reset, each null when not said. */
+export interface UniverseDates {
+  readonly resetDate: string | null;
+  readonly nextResetAt: string | null;
+}
+
 /** A plain date (midnight UTC) or an RFC 3339 instant. */
-function parseResetDate(body: string): string | null {
-  const parsed: unknown = JSON.parse(body);
-  const raw = typeof parsed === "object" && parsed !== null ? (parsed as { resetDate?: unknown }).resetDate : undefined;
+function parseDate(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const text = raw.trim();
   if (!PLAIN_DATE.test(text) && !RFC3339.test(text)) return null;
   const ms = Date.parse(PLAIN_DATE.test(text) ? `${text}T00:00:00Z` : text);
   return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+}
+
+function parseDates(body: string): UniverseDates {
+  const parsed: unknown = JSON.parse(body);
+  const status = typeof parsed === "object" && parsed !== null ? (parsed as { resetDate?: unknown; nextPredictedReset?: unknown }) : {};
+  return { resetDate: parseDate(status.resetDate), nextResetAt: parseDate(status.nextPredictedReset) };
 }
 
 /** A plain 200's body, or null when it is anything else or longer than `MAX_STATUS_BYTES`. */
@@ -49,13 +60,17 @@ async function readBody(res: Response): Promise<string | null> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-export function createUniverseSource(statusUrl: string | null, timeoutMs: number = STATUS_TIMEOUT_MS): UniverseSource {
+/** `seen` is given what each read said (the rank keeps the next reset time, meta#525); it must not reject. */
+export function createUniverseSource(statusUrl: string | null, timeoutMs: number = STATUS_TIMEOUT_MS, seen?: (dates: UniverseDates) => Promise<void>): UniverseSource {
   return async () => {
     if (statusUrl === null) return null;
     try {
       const res = await fetch(statusUrl, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
       const body = await readBody(res);
-      return body === null ? null : parseResetDate(body);
+      if (body === null) return null;
+      const dates = parseDates(body);
+      await seen?.(dates);
+      return dates.resetDate;
     } catch {
       return null;
     }

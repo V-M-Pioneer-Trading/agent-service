@@ -617,3 +617,26 @@ export interface CycleEarnings {
   firstEntryAt: string | null;
   lastEntryAt: string | null;
 }
+
+export interface RankedAgent {
+  symbol: string;
+  /** @isLong */
+  credits: number;
+}
+
+export interface Ranking {
+  /** 1 is the richest; equal credits share a rank. */
+  rank: number;
+  agents: number;
+  /** The first three by credits. */
+  top: RankedAgent[];
+  /** When it was worked out, RFC 3339. */
+  computedAt: string;
+}
+
+export interface AgentRank {
+  /** null: not stored yet. */
+  ranking: Ranking | null;
+  /** The next predicted reset, RFC 3339; null: not known yet. */
+  nextResetAt: string | null;
+}

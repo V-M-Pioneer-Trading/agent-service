@@ -7,18 +7,20 @@ import {
 } from "@v-m-pioneer-trading/clerk-client";
 import http from "node:http";
 import express, { type ErrorRequestHandler, type Request, type Response } from "express";
-import { COPY_LOCAL, EARNINGS_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL, TRANSACTION_READS_LOCAL } from "./controllers/support";
+import { COPY_LOCAL, EARNINGS_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL, RANK_LOCAL, RANK_READS_LOCAL, TRANSACTION_READS_LOCAL } from "./controllers/support";
 import { Copy } from "./copy";
 import { SqlCopyStore } from "./copy/store";
 import { HistoryStore } from "./db/history";
 import { Ledger } from "./ledger";
 import { Earnings } from "./ledger/earnings";
 import { SqlLedgerStore } from "./ledger/store";
+import { Rank } from "./rank";
+import { SqlRankStore } from "./rank/store";
 import { setUpDatabase } from "./db/setup";
 import { CallerGone, GatewayClient } from "./gateway/client";
 import { ReadQueue } from "./http/readQueue";
 import { UnreadableAnswer, UpstreamError, writeUpstreamError } from "./gateway/errors";
-import { createUniverseSource, statusUrlFrom } from "./authStatus";
+import { createUniverseSource, STATUS_TIMEOUT_MS, statusUrlFrom } from "./authStatus";
 import { declaring, routePolicy, type Policy, type Registrar } from "./auth";
 import { ConfigError, DEFAULT_AUTOMATION_URL, loadConfig, type Config } from "./config";
 import { RegisterRoutes } from "./generated/routes";
@@ -107,6 +109,8 @@ export interface AppDeps {
   readonly copy: Copy;
   /** What the money ledger says was earned (meta#475). */
   readonly earnings: Earnings;
+  /** Our rank among all agents (meta#525). */
+  readonly rank: Rank;
   /** Where the autopilot gate gets its verdict (handControl.ts); automation-service on its default address if not given. */
   readonly verdictSource?: VerdictSource;
   /** Where a failed best-effort write is logged; the console's error stream if not given. */
@@ -142,6 +146,8 @@ export function createApp(deps: AppDeps) {
   app.locals[TRANSACTION_READS_LOCAL] = new ReadQueue("transaction");
   app.locals[COPY_LOCAL] = deps.copy;
   app.locals[EARNINGS_LOCAL] = deps.earnings;
+  app.locals[RANK_LOCAL] = deps.rank;
+  app.locals[RANK_READS_LOCAL] = new ReadQueue("rank");
   app.locals[HAND_CONTROL_LOCAL] = deps.verdictSource ?? createFetchVerdict(DEFAULT_AUTOMATION_URL);
   app.locals[ERROR_LOG_LOCAL] = deps.errorLog ?? ((line: string) => { console.error(line); });
   app.disable("x-powered-by");
@@ -229,15 +235,19 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   }
 
   let app: ReturnType<typeof createApp>;
+  let rank: Rank;
   try {
     const gateway = new GatewayClient(config.gatewayProxyUrl);
     const ledgerStore = new SqlLedgerStore(sql);
-    const copy = new Copy({ store: new SqlCopyStore(sql), ledger: new Ledger(ledgerStore, (line) => { console.error(line); }), universe: createUniverseSource(statusUrlFrom(config.introspection.url)), gateway });
+    const universe = createUniverseSource(statusUrlFrom(config.introspection.url), STATUS_TIMEOUT_MS, (dates) => rank.observe(dates));
+    const copy = new Copy({ store: new SqlCopyStore(sql), ledger: new Ledger(ledgerStore, (line) => { console.error(line); }), universe, gateway });
+    rank = new Rank({ store: new SqlRankStore(sql), gateway, ourSymbol: async () => (await copy.read.owner())?.symbol ?? null });
     app = createApp({
       corsAllowedOrigin: config.corsAllowedOrigin,
       auth: createExpressAuth(config.introspection),
       gateway,
       copy,
+      rank,
       earnings: new Earnings({ store: ledgerStore, agent: () => copy.read.owner() }),
       verdictSource: createFetchVerdict(config.automationServiceUrl),
       history: new HistoryStore(sql),
@@ -251,6 +261,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   // Reading is bounded like the Go server's; writing deliberately is not. connectionsCheckingInterval (default 30 s)
   // is how often Node looks for requests past headersTimeout, so it is what makes 10 s mean 10 s.
   const server = createHttpServer(app);
+  rank.start();
   server.listen(config.port, () => { console.log(`agent-service listening on :${String(config.port)}`);
     console.log(`hand-control gate asks ${config.automationServiceUrl}`);
   });
@@ -261,6 +272,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
 
   const shutdown = (signal: string) => {
     console.log(`received ${signal}, shutting down`);
+    rank.stop();
     server.close(() => {
       void sql.close().finally(() => process.exit(0));
     });

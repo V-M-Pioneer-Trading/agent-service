@@ -127,6 +127,18 @@ export const SCHEMA: readonly string[] = [
 		finished_at DATETIME(3) NOT NULL,
 		UNIQUE (ledger_id, cycle)
 	)`,
+  // Our rank among all agents (meta#525), one row. Additive: the previous image ignores it. `generation` counts the resets seen.
+  `CREATE TABLE IF NOT EXISTS rank_state (
+		id            TINYINT PRIMARY KEY,
+		generation    BIGINT NOT NULL,
+		attempted_at  DATETIME(3) NULL,
+		computed_at   DATETIME(3) NULL,
+		our_rank      INT NULL,
+		agents        INT NULL,
+		top           TEXT NULL,
+		reset_date    VARCHAR(64) NULL,
+		next_reset_at DATETIME(3) NULL
+	)`,
 ];
 
 /**

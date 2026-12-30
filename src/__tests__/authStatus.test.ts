@@ -62,6 +62,13 @@ describe("the universe's reset date, read from auth-service", () => {
     expect(await createUniverseSource(url, 50)()).toBeNull();
   });
 
+  it("hands over both dates of one read, the next predicted reset with it", async () => {
+    answer = body(JSON.stringify({ state: "HEALTHY", resetDate: "2026-12-13", nextPredictedReset: "2026-12-20T13:00:00+01:00" }));
+    const seen: unknown[] = [];
+    await createUniverseSource(url, undefined, (dates) => { seen.push(dates); return Promise.resolve(); })();
+    expect(seen).toEqual([{ resetDate: "2026-12-13T00:00:00.000Z", nextResetAt: "2026-12-20T12:00:00.000Z" }]);
+  });
+
   it("no URL, no request", async () => {
     requests.length = 0;
     expect(await createUniverseSource(null)()).toBeNull();

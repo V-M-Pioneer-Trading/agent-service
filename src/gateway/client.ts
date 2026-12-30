@@ -38,6 +38,7 @@ import {
   marketTransactionResponse,
   purchaseShipResponse,
   shipsPageSchema,
+  agentsPageSchema,
   type Agent,
   type ContractAndAgent,
   type MarketTransactionResult,
@@ -50,6 +51,7 @@ import { stringifyJson } from "./json";
 export const MAX_REQUESTS = 10;
 const FOLLOWED = new Set([301, 302, 303, 307, 308]);
 
+export type AgentsPage = Decoded<typeof agentsPageSchema>;
 export type ShipsPage = Decoded<typeof shipsPageSchema>;
 export type ContractsPage = Decoded<typeof contractsPageSchema>;
 
@@ -66,6 +68,8 @@ export class CallerGone extends Error {
     this.name = "CallerGone";
   }
 }
+
+const METRICS_TIMEOUT_MS = 2000;
 
 export class GatewayClient {
   private readonly base: string;
@@ -92,6 +96,24 @@ export class GatewayClient {
   /** One page of contracts, like `getMyShipsPage`. */
   async getMyContractsPage(caller: Caller, page: number, limit: number): Promise<ContractsPage> {
     return (await this.request("GET", `/my/contracts?page=${String(page)}&limit=${String(limit)}`, caller, contractsPageSchema));
+  }
+
+  /** One page of the game's public list of agents, for the rank's walk (rank/index.ts). */
+  async getAgentsPage(caller: Caller, page: number, limit: number): Promise<AgentsPage> {
+    return (await this.request("GET", `/agents?page=${String(page)}&limit=${String(limit)}`, caller, agentsPageSchema));
+  }
+
+  /** Whether no call waits in st-gateway's queues (`GET /metrics`, beside `/proxy`; it spends no game budget). False when that cannot be read. */
+  async queuesEmpty(signal?: AbortSignal): Promise<boolean> {
+    try {
+      const limit = AbortSignal.timeout(METRICS_TIMEOUT_MS);
+      const res = await this.fetchImpl(this.base.replace(/\/proxy$/, "/metrics"), { redirect: "manual", signal: signal === undefined ? limit : AbortSignal.any([signal, limit]) });
+      if (res.status !== 200) return false;
+      const { queues } = (await res.json()) as { queues?: { interactive?: { depth?: unknown }; background?: { depth?: unknown } } };
+      return queues?.interactive?.depth === 0 && queues.background?.depth === 0;
+    } catch {
+      return false;
+    }
   }
 
   /** accept-contract: no body. `id` is the path segment as the router decoded it. */

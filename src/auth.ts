@@ -48,6 +48,8 @@ export const routePolicy: Policy = {
   // Earnings per route (meta#492), public like the other earnings reads, and the report of a finished cycle, a write of ours.
   "GET /api/agent/v1/earnings/routes": "none",
   "POST /api/agent/v1/earnings/cycles": SCOPE_FLEET_CONTROL,
+  // Our rank among all agents and the next reset time (meta#525): public, stored data only.
+  "GET /api/agent/v1/rank": "none",
   // The reads served entirely from this service's own MySQL history: a visitor with no header is
   // served; a presented token is still verified, and a bad one is a 401, never a visitor.
   "GET /api/agent/v1/contracts/:contractId/deliveries": "none",

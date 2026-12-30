@@ -7,6 +7,7 @@ import type { Request, Response } from "express";
 import type { Copy } from "../copy";
 import type { HistoryStore } from "../db/history";
 import type { Earnings } from "../ledger/earnings";
+import type { Rank } from "../rank";
 import type { Caller, GatewayClient } from "../gateway/client";
 import { sendJson } from "../http/json";
 import type { ReadQueue } from "../http/readQueue";
@@ -17,6 +18,8 @@ export const TRANSACTION_READS_LOCAL = "transactionReads";
 export const ERROR_LOG_LOCAL = "errorLog";
 export const COPY_LOCAL = "copy";
 export const EARNINGS_LOCAL = "earnings";
+export const RANK_LOCAL = "rank";
+export const RANK_READS_LOCAL = "rankReads";
 
 /** The client the app was built with (server.ts puts it in app.locals). */
 export const gatewayOf = (req: Request): GatewayClient => req.app.locals[GATEWAY_LOCAL] as GatewayClient;
@@ -26,6 +29,12 @@ export const copyOf = (req: Request): Copy => req.app.locals[COPY_LOCAL] as Copy
 
 /** The reads of the money ledger (the app was built with them). */
 export const earningsOf = (req: Request): Earnings => req.app.locals[EARNINGS_LOCAL] as Earnings;
+
+/** Our rank among all agents (the app was built with it). */
+export const rankOf = (req: Request): Rank => req.app.locals[RANK_LOCAL] as Rank;
+
+/** The queue of `GET /rank`, its own, so that it and the other public reads do not push each other out. */
+export const rankReadsOf = (req: Request): ReadQueue => req.app.locals[RANK_READS_LOCAL] as ReadQueue;
 
 /** Whether the caller has hung up. */
 export const goneOf = (req: Request) => (): boolean => req.socket.destroyed;

@@ -95,6 +95,12 @@ export class FakeGame {
   agent: Json = agent();
   ships: Json[] = [];
   contracts: Json[] = [];
+  /** The public list of agents. */
+  agents: Json[] = [];
+  /** Calls waiting in st-gateway's queues, as `/metrics` says. */
+  queued = { interactive: 0, background: 0 };
+  /** Called with the (1-based) page number after an agents page has been answered. */
+  afterAgentsPage: ((page: number) => void) | null = null;
   /** `METHOD target`, every request in the order it came. */
   readonly requests: string[] = [];
   /** The headers of each request, in the same order. */
@@ -136,13 +142,15 @@ export class FakeGame {
       req.resume();
       const answer = (): void => {
         const url = new URL(target, "http://x");
-        const list = url.pathname === "/proxy/my/ships" ? this.ships : url.pathname === "/proxy/my/contracts" ? this.contracts : null;
+        const list = url.pathname === "/proxy/my/ships" ? this.ships : url.pathname === "/proxy/my/contracts" ? this.contracts : url.pathname === "/proxy/agents" ? this.agents : null;
         const scripted = this.script[`${req.method ?? ""} ${target}`];
         if (scripted !== undefined) {
           res.end(scripted);
         } else if (this.failTarget !== null && target.startsWith(this.failTarget)) {
           res.statusCode = 500;
           res.end('{"error":{"message":"the game is down"}}');
+        } else if (req.method === "GET" && url.pathname === "/metrics") {
+          res.end(JSON.stringify({ queues: { interactive: { depth: this.queued.interactive }, background: { depth: this.queued.background } } }));
         } else if (req.method === "GET" && url.pathname === "/proxy/my/agent") {
           res.end(JSON.stringify({ data: this.agent }));
         } else if (req.method === "GET" && list !== null) {
@@ -150,6 +158,7 @@ export class FakeGame {
           const page = this.ignorePage ? 1 : Number(url.searchParams.get("page") ?? 1);
           res.end(JSON.stringify({ data: list.slice((page - 1) * limit, page * limit), meta: { total: list.length, page, limit } }));
           if (list === this.ships) this.afterShipsPage?.(page);
+          if (list === this.agents) this.afterAgentsPage?.(page);
         } else {
           res.statusCode = 599;
           res.end("nothing scripted");
