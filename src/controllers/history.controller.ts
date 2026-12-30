@@ -6,7 +6,7 @@ import { segmentFromEnd } from "../http/muxCompat";
 import { atoi, Query as GoQuery, rawQueryOf } from "../http/query";
 import { textOrBytes } from "../persistence";
 import type { Delivery, Transaction, TransactionType } from "./models";
-import { answer, historyOf } from "./support";
+import { answer, goneOf, historyOf, transactionReadsOf } from "./support";
 
 /** limit: the default, and the most one answer holds. */
 export const DEFAULT_TRANSACTION_LIMIT = 100;
@@ -46,6 +46,9 @@ export class HistoryController extends Controller {
    * with a `;` or a bad escape is dropped, names are case sensitive), so Express' parser is off and
    * these parameters are documented only: nothing validates them before the handler runs. A bad `type`
    * is reported before a bad `limit`; both are 400 and need no session.
+   *
+   * The same limit as the earnings reads, in a queue of its own: one read at a time, at most 20 waiting, then 503 with
+   * `Retry-After`.
    * @param _shipSymbol Filter by ship symbol
    * @param _type Filter by transaction type
    * @isInt _limit
@@ -54,6 +57,7 @@ export class HistoryController extends Controller {
   @Tags("ships")
   @Response<string>(400, "invalid query parameter")
   @Response<string>(500, "failed to load transactions")
+  @Response<string>(503, "too many transaction reads are waiting (then Retry-After says when to ask again), or auth-service could not be asked")
   @Get("transactions")
   public async getTransactions(
     @Request() req: ExpressRequest,
@@ -81,12 +85,13 @@ export class HistoryController extends Controller {
       count = Number(parsed < BigInt(MAX_TRANSACTION_LIMIT) ? parsed : BigInt(MAX_TRANSACTION_LIMIT));
     }
 
-    let rows;
-    try {
-      rows = await historyOf(req).listTransactions({ shipSymbol: textOrBytes(query.get("shipSymbol")), type: wanted, limit: count });
-    } catch (err) {
-      throw new TextAnswer(500, `failed to load transactions: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    const rows = await transactionReadsOf(req).run(goneOf(req), async () => {
+      try {
+        return await historyOf(req).listTransactions({ shipSymbol: textOrBytes(query.get("shipSymbol")), type: wanted, limit: count });
+      } catch (err) {
+        throw new TextAnswer(500, `failed to load transactions: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
     return await answer<Transaction[]>(req, rows);
   }
 }

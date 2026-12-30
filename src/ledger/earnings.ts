@@ -8,9 +8,8 @@
  * Earnings are the `work` entries. `investment` stands beside them. `difference` entries are summed, only in the fleet, as
  * `unexplained`. A work entry is by its label, else `byHand` from the first labelled entry on, else `unattributed`.
  *
- * The reads are public, so one runs at a time: a queue of visitors holds one pool connection, never all of them, and the trades
- * get theirs. Only `MAX_WAITING_READS` wait behind it, so a flood cannot grow the queue until the process is out of memory. A
- * read takes a single connection: inside its transaction only `tx` is used.
+ * The reads are public, so they go through a queue (`http/readQueue.ts`): one runs at a time and only so many wait. A read
+ * takes a single connection: inside its transaction only `tx` is used.
  *
  * The routes read (meta#492) is folded in `routes.ts`; callers of one window share the read that is waiting or under way, so
  * the queue holds at most one per window. One who joins counts against the same limit as a read that waits, and its answer is
@@ -18,21 +17,16 @@
  * A finished cycle's report (`report`) is no read: it takes no turn in the queue.
  */
 
-import { Mutex } from "../copy/mutex";
 import { rfc3339OfMillis as rfc3339 } from "../db/time";
-import { CallerGone } from "../gateway/client";
 import { stringifyJson } from "../gateway/json";
-import { TextAnswer } from "../http/json";
+import { ReadQueue, STAYS, type Gone } from "../http/readQueue";
 import type { Label } from ".";
 import { rangeOf, routesOf, type RoutesWindow } from "./routes";
 import type { LedgerRow, LedgerStore, RouteCycle, RouteEntry, SumKey, SumRow, TimeRange } from "./store";
 
 /** The longest window a read takes: one universe, a week. */
 export const MAX_HOURS = 168;
-/** The most reads that wait behind the one under way; one more is a 503 at once. Bounds the memory and the wait of the queue. */
-export const MAX_WAITING_READS = 20;
-/** `Retry-After` of that 503: the queue holds little more than a second of the longest reads; at most three of them are route reads. */
-const BUSY_RETRY_AFTER_SECONDS = 1;
+export { MAX_WAITING_READS } from "../http/readQueue";
 /** How many hour windows one statement of the fleet read holds: always this many, so there is one statement text. */
 export const HOURS_PER_STATEMENT = 24;
 const HOUR_MS = 3600 * 1000;
@@ -119,10 +113,6 @@ export interface EarningsDeps {
   readonly clock?: () => number;
 }
 
-/** Whether the caller of a read has left. */
-type Gone = () => boolean;
-const STAYS: Gone = () => false;
-
 /** What one read sees: the current ledger, and since when labels are in use. */
 interface View {
   readonly ledger: LedgerRow | null;
@@ -200,9 +190,7 @@ export class Earnings {
   private readonly store: LedgerStore;
   private readonly agent: OwnerSource;
   private readonly clock: () => number;
-  private readonly queue = new Mutex();
-  /** Reads under way and waiting. */
-  private reads = 0;
+  private readonly queue = new ReadQueue("earnings");
   /** Entries never change, so the first labelled one is asked for only until there is one. */
   private labelledSince: number | null = null;
   /** The routes read waiting or under way, per window, and whether each of its callers has left. */
@@ -214,34 +202,22 @@ export class Earnings {
     this.clock = deps.clock ?? Date.now;
   }
 
-  /** Counts one more who waits for a read, or refuses it with a 503. */
-  private enter(): void {
-    if (this.reads > MAX_WAITING_READS) throw new TextAnswer(503, "too many earnings reads are waiting: try again", { "Retry-After": String(BUSY_RETRY_AFTER_SECONDS) });
-    this.reads++;
-  }
-
   /** `gone` says whether the caller has left: such a read is dropped when its turn comes, before it asks MySQL anything. */
-  private async read<T>(gone: Gone, fn: (view: View) => Promise<T>): Promise<T> {
-    this.enter();
-    try {
-      return await this.queue.run(async () => {
-        if (gone()) throw new CallerGone();
-        // Before the transaction: a second connection taken inside one can lock the whole pool for good.
-        const owner = await this.agent();
-        return await this.store.transaction(async (tx) => {
-          const own = owner === null ? [] : await tx.ledgersOf(owner.symbol, owner.headquarters);
-          const ledger = own.find((l) => l.endedAt === null) ?? null;
-          this.labelledSince ??= await tx.firstLabelledAt();
-          const { labelledSince } = this;
-          const sums: View["sums"] = async (by, windows, cycle) => (ledger === null ? [] : await tx.sums({ ledgerId: ledger.id, by, windows, labelledSince, cycle }));
-          const routeData: View["routeData"] = async (range) =>
-            ledger === null ? { entries: [], cycles: [] } : { entries: await tx.routeEntries(ledger.id, range), cycles: await tx.routeCycles(ledger.id, range) };
-          return await fn({ ledger, labelledSince, now: this.clock(), sums, routeData });
-        });
+  private read<T>(gone: Gone, fn: (view: View) => Promise<T>): Promise<T> {
+    return this.queue.run(gone, async () => {
+      // Before the transaction: a second connection taken inside one can lock the whole pool for good.
+      const owner = await this.agent();
+      return await this.store.transaction(async (tx) => {
+        const own = owner === null ? [] : await tx.ledgersOf(owner.symbol, owner.headquarters);
+        const ledger = own.find((l) => l.endedAt === null) ?? null;
+        this.labelledSince ??= await tx.firstLabelledAt();
+        const { labelledSince } = this;
+        const sums: View["sums"] = async (by, windows, cycle) => (ledger === null ? [] : await tx.sums({ ledgerId: ledger.id, by, windows, labelledSince, cycle }));
+        const routeData: View["routeData"] = async (range) =>
+          ledger === null ? { entries: [], cycles: [] } : { entries: await tx.routeEntries(ledger.id, range), cycles: await tx.routeCycles(ledger.id, range) };
+        return await fn({ ledger, labelledSince, now: this.clock(), sums, routeData });
       });
-    } finally {
-      this.reads--;
-    }
+    });
   }
 
   fleet(hours: number, gone: Gone = STAYS): Promise<FleetEarnings> {
@@ -298,13 +274,10 @@ export class Earnings {
   async routes(window: RoutesWindow, gone: Gone = STAYS): Promise<Buffer> {
     const running = this.shared.get(window);
     if (running !== undefined) {
-      this.enter();
-      running.callers.push(gone);
-      try {
-        return await running.result;
-      } finally {
-        this.reads--;
-      }
+      return this.queue.join(() => {
+        running.callers.push(gone);
+        return running.result;
+      });
     }
     const callers = [gone];
     const result = this.read(

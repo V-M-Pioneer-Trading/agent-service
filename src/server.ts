@@ -7,7 +7,7 @@ import {
 } from "@v-m-pioneer-trading/clerk-client";
 import http from "node:http";
 import express, { type ErrorRequestHandler, type Request, type Response } from "express";
-import { COPY_LOCAL, EARNINGS_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL } from "./controllers/support";
+import { COPY_LOCAL, EARNINGS_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL, TRANSACTION_READS_LOCAL } from "./controllers/support";
 import { Copy } from "./copy";
 import { SqlCopyStore } from "./copy/store";
 import { HistoryStore } from "./db/history";
@@ -16,6 +16,7 @@ import { Earnings } from "./ledger/earnings";
 import { SqlLedgerStore } from "./ledger/store";
 import { setUpDatabase } from "./db/setup";
 import { CallerGone, GatewayClient } from "./gateway/client";
+import { ReadQueue } from "./http/readQueue";
 import { UnreadableAnswer, UpstreamError, writeUpstreamError } from "./gateway/errors";
 import { createUniverseSource, statusUrlFrom } from "./authStatus";
 import { declaring, routePolicy, type Policy, type Registrar } from "./auth";
@@ -138,6 +139,7 @@ export function createApp(deps: AppDeps) {
   const app = secured(express());
   app.locals[GATEWAY_LOCAL] = deps.gateway;
   app.locals[HISTORY_LOCAL] = deps.history;
+  app.locals[TRANSACTION_READS_LOCAL] = new ReadQueue("transaction");
   app.locals[COPY_LOCAL] = deps.copy;
   app.locals[EARNINGS_LOCAL] = deps.earnings;
   app.locals[HAND_CONTROL_LOCAL] = deps.verdictSource ?? createFetchVerdict(DEFAULT_AUTOMATION_URL);

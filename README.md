@@ -259,6 +259,9 @@ same requirement.
 | `type` | enum | — | One of `SHIP_PURCHASE`, `PURCHASE`, `SELL`. Anything else is a `400`, not an empty list |
 | `limit` | int | 100 | Must be a positive integer, otherwise `400`. Capped at 1000 |
 
+The read has the same limit as the earnings reads, in a queue of its own: one at a time, at most 20 waiting, and one more is a
+`503` with `Retry-After`.
+
 ### Error responses
 
 | Status | Body shape | Raised by |
@@ -421,7 +424,7 @@ ever needed to differ between environments.
 | answer window | 30s | `src/ledger/window.ts` | How long after a read a late answer is still held against it |
 | earnings window | 168 h | `src/ledger/earnings.ts` | Most `hours` an earnings read takes (one universe) |
 | hour windows per statement | 24 | `src/ledger/earnings.ts` | The fleet read's one statement text, sent as often as `hours` needs |
-| earnings reads waiting | 20 | `src/ledger/earnings.ts` | Callers behind the read under way, those sharing a routes read included; one more is a `503` with `Retry-After: 1` |
+| reads waiting, per queue | 20 | `src/http/readQueue.ts` | Earnings reads (callers sharing a routes read included) and `GET /transactions`, each behind its one under way; one more is a `503` with `Retry-After: 1` |
 | introspection answer | 64 KiB | clerk-client | auth-service's answer; anything larger is a `503` |
 | default / max `limit` | 100 / 1000 | `src/controllers/history.controller.ts` | `GET /transactions` page size and ceiling |
 | `headersTimeout` / `requestTimeout` | 10s / 30s | `src/server.ts` | Slow inbound clients |

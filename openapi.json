@@ -2446,7 +2446,7 @@
             }
           },
           "503": {
-            "description": "a token was presented and auth-service could not be asked",
+            "description": "too many transaction reads are waiting (then Retry-After says when to ask again), or auth-service could not be asked",
             "content": {
               "application/json": {
                 "schema": {
@@ -2456,7 +2456,7 @@
             }
           }
         },
-        "description": "Ship purchases, cargo purchases and cargo sells, newest first. Optionally filtered by ship symbol\nand/or type.\n\nThe query string is read by the handler with Go's rules (the first of a repeated name wins, a pair\nwith a `;` or a bad escape is dropped, names are case sensitive), so Express' parser is off and\nthese parameters are documented only: nothing validates them before the handler runs. A bad `type`\nis reported before a bad `limit`; both are 400 and need no session.",
+        "description": "Ship purchases, cargo purchases and cargo sells, newest first. Optionally filtered by ship symbol\nand/or type.\n\nThe query string is read by the handler with Go's rules (the first of a repeated name wins, a pair\nwith a `;` or a bad escape is dropped, names are case sensitive), so Express' parser is off and\nthese parameters are documented only: nothing validates them before the handler runs. A bad `type`\nis reported before a bad `limit`; both are 400 and need no session.\n\nThe same limit as the earnings reads, in a queue of its own: one read at a time, at most 20 waiting, then 503 with\n`Retry-After`.",
         "tags": [
           "ships"
         ],
