@@ -7,7 +7,7 @@ import {
 } from "@v-m-pioneer-trading/clerk-client";
 import http from "node:http";
 import express, { type ErrorRequestHandler, type Request, type Response } from "express";
-import { COPY_LOCAL, EARNINGS_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL, RANK_LOCAL, RANK_READS_LOCAL, TRANSACTION_READS_LOCAL } from "./controllers/support";
+import { COPY_LOCAL, EARNINGS_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL, RANK_LOCAL, RANK_READS_LOCAL, COPY_READS_LOCAL, HISTORY_READS_LOCAL, SERVICE_EARNINGS_LOCAL } from "./controllers/support";
 import { Copy } from "./copy";
 import { SqlCopyStore } from "./copy/store";
 import { HistoryStore } from "./db/history";
@@ -18,7 +18,7 @@ import { Rank } from "./rank";
 import { SqlRankStore } from "./rank/store";
 import { setUpDatabase } from "./db/setup";
 import { CallerGone, GatewayClient } from "./gateway/client";
-import { ReadQueue } from "./http/readQueue";
+import { MAX_WAITING_COPY_READS, ReadQueue } from "./http/readQueue";
 import { UnreadableAnswer, UpstreamError, writeUpstreamError } from "./gateway/errors";
 import { createUniverseSource, STATUS_TIMEOUT_MS, statusUrlFrom } from "./authStatus";
 import { declaring, routePolicy, type Policy, type Registrar } from "./auth";
@@ -119,9 +119,14 @@ export interface AppDeps {
   readonly policy?: Policy;
   /** Replaces tsoa's RegisterRoutes (tests); receives the declaring registrar and the secured app itself (for the routes tsoa cannot register, e.g. Swagger UI). */
   readonly registerRoutes?: (registrar: Registrar, app: express.Express) => void;
-  /** One line per request, like the Go logging middleware; off unless given. */
+  /** One line per request: method and path (`logPath`); off unless given. */
   readonly log?: (line: string) => void;
 }
+
+/** The most of a path that the request log holds. */
+export const MAX_LOGGED_PATH = 200;
+/** What the request log holds of a request target: the path, without the query string, at most `MAX_LOGGED_PATH` characters. */
+export const logPath = (url: string): string => (url.split("?", 1)[0] ?? "").slice(0, MAX_LOGGED_PATH);
 
 /**
  * Builds the app. Order is load-bearing:
@@ -143,9 +148,11 @@ export function createApp(deps: AppDeps) {
   const app = secured(express());
   app.locals[GATEWAY_LOCAL] = deps.gateway;
   app.locals[HISTORY_LOCAL] = deps.history;
-  app.locals[TRANSACTION_READS_LOCAL] = new ReadQueue("transaction");
+  app.locals[HISTORY_READS_LOCAL] = new ReadQueue("history");
+  app.locals[COPY_READS_LOCAL] = new ReadQueue("copy", MAX_WAITING_COPY_READS);
   app.locals[COPY_LOCAL] = deps.copy;
   app.locals[EARNINGS_LOCAL] = deps.earnings;
+  app.locals[SERVICE_EARNINGS_LOCAL] = deps.earnings.apart();
   app.locals[RANK_LOCAL] = deps.rank;
   app.locals[RANK_READS_LOCAL] = new ReadQueue("rank");
   app.locals[HAND_CONTROL_LOCAL] = deps.verdictSource ?? createFetchVerdict(DEFAULT_AUTOMATION_URL);
@@ -162,7 +169,7 @@ export function createApp(deps: AppDeps) {
   if (deps.log !== undefined) {
     const log = deps.log;
     app.use(passthrough((req: Request, _res: Response, next: () => void) => {
-      log(`${req.method} request: to ${req.url}`);
+      log(`${req.method} request: to ${logPath(req.url)}`);
       next();
     }, "logs the request line; never answers"));
   }

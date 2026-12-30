@@ -88,13 +88,13 @@ describe("the pool options", () => {
       supportBigNumbers: true,
       bigNumberStrings: true,
       dateStrings: true,
-      connectionLimit: 10,
-      maxIdle: 10,
+      connectionLimit: 16,
+      maxIdle: 16,
       waitForConnections: true,
       enableKeepAlive: true,
       allowPublicKeyRetrieval: true,
     });
-    expect(MAX_OPEN_CONNS).toBe(10);
+    expect(MAX_OPEN_CONNS).toBe(16);
     expect(CONN_MAX_LIFETIME_MS).toBe(180_000);
   });
 

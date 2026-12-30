@@ -9,7 +9,7 @@ import { atoi, Query as GoQuery, rawQueryOf } from "../http/query";
 import { MAX_HOURS } from "../ledger/earnings";
 import { isRoutesWindow } from "../ledger/routes";
 import type { ContractsEarnings, CycleEarnings, CycleReportRequest, FleetEarnings, KindsEarnings, RoutesEarnings, ShipsEarnings } from "./models";
-import { answer, earningsOf, goneOf } from "./support";
+import { answer, earningsOf, fleetEarningsOf, goneOf } from "./support";
 
 /** `hours` of the query: missing or empty is `fallback`. */
 function hoursOf(req: ExpressRequest, fallback: number): number {
@@ -47,7 +47,7 @@ export class EarningsController extends Controller {
   @Response<string>(400, "hours is not a whole number from 1 to 168")
   @Get("earnings")
   public async getEarnings(@Request() req: ExpressRequest, @Query("hours") _hours?: number): Promise<FleetEarnings> {
-    return await answer<FleetEarnings>(req, await earningsOf(req).fleet(hoursOf(req, 24), goneOf(req)));
+    return await answer<FleetEarnings>(req, await fleetEarningsOf(req).fleet(hoursOf(req, 24), goneOf(req)));
   }
 
   /**

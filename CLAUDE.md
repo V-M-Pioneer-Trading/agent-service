@@ -119,7 +119,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   is in the ledger and labelled and its fulfil, if any, is labelled too (`spendingKnown`, the one place); hand purchases inside a
   contract the autopilot accepted and fulfilled are not seen. Sums are made in SQL (`LedgerStore.sums`): the fleet read always sends
   the same statement of 24 hour windows, so there is one text to prepare. One earnings read runs at a time (its own `ReadQueue`), so
-  visitors cannot take the pool from the trades; `MAX_WAITING_READS` wait and one more is a 503, and a waiting read whose caller
+  public visitors cannot take the pool from the trades (`GET /earnings` of a service queues apart, `Earnings.apart`); `MAX_WAITING_READS` wait and one more is a 503, and a waiting read whose caller
   left is dropped. Inside its transaction only `tx` is used (a second connection there can lock
   the pool for good). Indexes: `(ledger_id, received_at)`, and `(ledger_id, label_cycle)` for the routes read and the cycle read.
 * **Earnings per route** (`ledger/routes.ts`, meta#492): `GET /earnings/routes?window=1h|6h|reset`. A route is
@@ -170,7 +170,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   is UTC (`SET time_zone='+00:00'` on each new connection) and times are sent as UTC text, microseconds
   truncated (`db/time.ts`); MySQL rounds a TIMESTAMP(0) and refuses what is outside 1970..2038 itself.
   BIGINT comes back as a string (`supportBigNumbers` + `bigNumberStrings`) and goes in as decimal text, so
-  nothing passes through a double; a `LIMIT` is sent as text for the same reason. Pool: 10 connections, 10
+  nothing passes through a double; a `LIMIT` is sent as text for the same reason. Pool: 16 connections, 16
   idle, none older than 3 minutes (checked at checkout), 15 pings 2 s apart at startup, all before any port is
   bound. `db/migrate.ts` is the schema, shared unchanged with the earlier implementation (a rollback to it
   must keep working).
@@ -210,7 +210,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/handControl.ts` | The autopilot gate: `requireHandControl(req, ship)`, `createFetchVerdict`, the 409/503 refusal (answered as JSON by the app error handler). Called by every route that acts on one ship, after body validation and before the gateway | `clerk-client` (`kindOf`), `http/muxCompat` |
 | `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the five `copy_*` tables), `mutex.ts` | `gateway`, `db`, `ledger`, `authStatus` |
 | `src/ledger/` | The money ledger (meta#474): `index.ts` (`Ledger`), `settle.ts` (a read of the game against the movements), `store.ts` (the `ledger`, `ledger_entry` and `ledger_cycle` tables), `earnings.ts` (`Earnings`, the public reads, the cycle report), `routes.ts` (the per-route fold, meta#492) | `db`, `copy/mutex` |
-| `src/http/readQueue.ts` | `ReadQueue`: the limit of a public read of our own database, one at a time, `MAX_WAITING_READS` waiting, else 503 | `copy/mutex` |
+| `src/http/readQueue.ts` | `ReadQueue`: the limit of a public read of our own database, one at a time, `MAX_WAITING_READS` (copy: `MAX_WAITING_COPY_READS`) waiting, else 503 | `copy/mutex` |
 | `src/rank/` | Our rank by credits (meta#525): `index.ts` (`Rank`: hourly walk of `GET /agents`, background lane, only while st-gateway's queues are empty), `store.ts` (the `rank_state` row). `GET /rank` is stored data only | `gateway`, `db` |
 | `src/authStatus.ts` | The universe's reset date from auth-service's public status (2 s, no retry, unknown on any failure); the URL is `AUTH_INTROSPECTION_URL` with `/status` for `/introspect` | stdlib |
 | `src/gateway/` | The only outbound HTTP to st-gateway: `client.ts`, `decode.ts`, `schema.ts`, `json.ts`, `location.ts`, `errors.ts` | stdlib |
@@ -269,6 +269,12 @@ Stated so a violation is recognisable in review:
 14. **A ledger entry is never changed or deleted, and a ledger write never fails a request.** The ledger tables are never
     truncated, not after a rollback either. Every answer of an action that moves credits reaches `Ledger.record`.
 
+* **The public reads are limited** (meta#475, meta#517, meta#533): each queue (`copy`, `history`, `earnings`, `rank`) runs one
+  read at a time and only so many wait. A request the edge proxy passed on carries `X-Forwarded-For`; the services' own calls
+  do not, and their reads of the copy and of `GET /earnings` run without the public queue (`controllers/support.ts`). **The
+  edge must keep setting the header.** It decides about waiting, never about access (`routePolicy`).
+* **The request log holds method and path only**, never the query string, at most 200 characters (`logPath`).
+
 ## Critical sequences
 
 **Startup, in order.** Read and validate the introspection config first (instant; a missing
@@ -295,7 +301,7 @@ Changing any of these breaks a known consumer.
 | `fleet:control` scope string | Clerk session config, fleet-service | |
 | `SHIP_PURCHASE`, `PURCHASE`, `SELL` | anything reading `GET /transactions` | Also the `?type=` filter's accepted values |
 | JSON field names of transactions, deliveries and the stored-copy reads | command-interface, automation-service | |
-| `503` with `Retry-After` of `GET /transactions` | anything reading it | The same limit as the earnings reads, a queue of its own: "no answer", never an empty history |
+| `503` with `Retry-After` of the public reads | anything reading them | Queues `copy`, `history` (transactions and deliveries), `earnings`, `rank`: "no answer", never an empty answer |
 | `{"error":{"message":…}}` auth envelope | shared with automation-service / fleet-service | |
 | `POST /contracts/{id}/deliveries` request body | fleet-service | `{shipSymbol, tradeSymbol, units}`; needs `fleet:control` since meta#71 |
 | `AUTH_INTROSPECTION_URL`, `AUTH_INTROSPECTION_SECRET`, `X-Introspection-Secret` | infrastructure `agent-service/main.tf`, meta compose, auth-service | Names fixed by `meta/fixtures/introspection.json` |

@@ -76,7 +76,7 @@ describe("the limit of GET /transactions", () => {
     const reads = many(PLACES);
     await arrived(PLACES);
     const refused = await get();
-    expect([refused.status, refused.headers["retry-after"], refused.text]).toEqual([503, "1", "too many transaction reads are waiting: try again\n"]);
+    expect([refused.status, refused.headers["retry-after"], refused.text]).toEqual([503, "1", "too many history reads are waiting: try again\n"]);
     expect(h.state.queries).toBe(1);
     h.release();
     expect(await statuses(reads)).toEqual(Array<number>(PLACES).fill(200));

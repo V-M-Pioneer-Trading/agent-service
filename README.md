@@ -260,8 +260,13 @@ same requirement.
 | `type` | enum | — | One of `SHIP_PURCHASE`, `PURCHASE`, `SELL`. Anything else is a `400`, not an empty list |
 | `limit` | int | 100 | Must be a positive integer, otherwise `400`. Capped at 1000 |
 
-The read has the same limit as the earnings reads, in a queue of its own: one at a time, at most 20 waiting, and one more is a
-`503` with `Retry-After`.
+The read has the same limit as the earnings reads, in a queue it shares with `GET /contracts/{contractId}/deliveries`: one at a
+time, at most 20 waiting, and one more is a `503` with `Retry-After`.
+
+The reads of the stored copy (`/copy`, `/copy/*`) have a queue of their own: one at a time, at most 40 waiting, then the same
+`503`. The other services' own reads of the copy and of `GET /earnings` do not wait in these public queues.
+
+The request log holds method and path, without the query string, at most 200 characters.
 
 ### Error responses
 
@@ -427,7 +432,9 @@ ever needed to differ between environments.
 | answer window | 30s | `src/ledger/window.ts` | How long after a read a late answer is still held against it |
 | earnings window | 168 h | `src/ledger/earnings.ts` | Most `hours` an earnings read takes (one universe) |
 | hour windows per statement | 24 | `src/ledger/earnings.ts` | The fleet read's one statement text, sent as often as `hours` needs |
-| reads waiting, per queue | 20 | `src/http/readQueue.ts` | Earnings reads (callers sharing a routes read included) and `GET /transactions`, each behind its one under way; one more is a `503` with `Retry-After: 1` |
+| reads waiting, per queue | 20 | `src/http/readQueue.ts` | Earnings reads (callers sharing a routes read included), `GET /transactions` with the deliveries reads, and `GET /rank`, each behind its one under way; one more is a `503` with `Retry-After: 1` |
+| copy reads waiting | 40 | `src/http/readQueue.ts` | The public reads of the stored copy |
+| database connections | 16 | `src/db/sql.ts` | The pool |
 | introspection answer | 64 KiB | clerk-client | auth-service's answer; anything larger is a `503` |
 | default / max `limit` | 100 / 1000 | `src/controllers/history.controller.ts` | `GET /transactions` page size and ceiling |
 | `headersTimeout` / `requestTimeout` | 10s / 30s | `src/server.ts` | Slow inbound clients |

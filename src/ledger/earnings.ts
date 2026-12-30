@@ -187,6 +187,7 @@ function contractOf(contractId: string, rows: readonly SumRow[]): ContractEarnin
 }
 
 export class Earnings {
+  private readonly deps: EarningsDeps;
   private readonly store: LedgerStore;
   private readonly agent: OwnerSource;
   private readonly clock: () => number;
@@ -197,9 +198,15 @@ export class Earnings {
   private readonly shared = new Map<RoutesWindow, { readonly result: Promise<Buffer>; readonly callers: Gone[] }>();
 
   constructor(deps: EarningsDeps) {
+    this.deps = deps;
     this.store = deps.store;
     this.agent = deps.agent;
     this.clock = deps.clock ?? Date.now;
+  }
+
+  /** The same reads of the same store with a queue of their own, for the services' own calls (meta#533). */
+  apart(): Earnings {
+    return new Earnings(this.deps);
   }
 
   /** `gone` says whether the caller has left: such a read is dropped when its turn comes, before it asks MySQL anything. */
