@@ -404,7 +404,7 @@ export interface CopyApplyRequest {
   method: "POST" | "PATCH";
   /** The SpaceTraders path of the action, e.g. `/my/ships/SHIP-1/navigate`. */
   path: string;
-  /** The request body the action was sent with (transfer and deliver need it); null when it had none. */
+  /** The request body the action was sent with (transfer, deliver and construction supply need it); null when it had none. */
   body: Record<string, unknown> | null;
   /** The `data` member of the game's answer. */
   data: Record<string, unknown>;

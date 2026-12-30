@@ -78,7 +78,8 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   unrouted path. Never add a route that reads the game for a caller; readers read `/copy/...`.
 * **The stored copy** (`src/copy/`, meta#297): game data kept on our side, read through `GET /copy/...` (never a call to the game),
   kept current by `apply` (one path table, `ACTIONS`, for every action family; `POST /copy/apply` for fleet-service's answers, and the
-  accept, fulfil, purchase ship and trade routes call it in process after the history write, never failing the action) and corrected by
+  accept, fulfil, purchase ship and trade routes call it in process after the history write, never failing the action; a
+  construction supply is the one row whose path is not under `/my/` and whose ship comes from the request body) and corrected by
   `reconcile` (single flight; walk at `limit=20` with no page cap, ended by dedupe, a page with nothing new and the total; one transaction, on
   one in-process mutex shared with `apply`). Rows are `doc` LONGTEXT written by `stringifyJson` and read through the decoder, never a JSON
   column. **This service never starts a reconcile by itself** (no boot call, no timer): the contract harness fails on unscripted gateway

@@ -336,7 +336,9 @@ exception is a negotiated offer (`POST /my/ships/{s}/negotiate/contract`): it is
 is accepted or fulfilled, or has an id the copy already holds writes nothing, and no caller can replace a stored contract through that
 path. Jettison (`POST /my/ships/{s}/jettison`) replaces the named ship's cargo, like transfer's sender side. The second hand actions
 (meta#344): siphon and refine change cargo and cooldown, the three scans (`scan/systems`, `scan/waypoints`, `scan/ships`) only the
-cooldown (what a scan finds is not stored here), chart only the agent (its reward). Repair replaces the whole ship of a row the copy
+cooldown (what a scan finds is not stored here), chart only the agent (its reward). A construction supply (meta#520,
+`POST /systems/{s}/waypoints/{w}/construction/supply`, the one path outside `/my/` the route takes) replaces the cargo of the ship the
+request body names, and writes nothing when the answer's site is another waypoint than the path's. Repair replaces the whole ship of a row the copy
 already has and never inserts one; scrap deletes the ship's row, and the copy then ignores later answers for it. Both write only when
 the answer's transaction names the path's ship (a repair's `ship.symbol` must too), and scrap deletes nothing from an answer older than
 the row. Known limit: a reconcile that read the ship before the scrap and settles after puts it back until the next reconcile. An exact
