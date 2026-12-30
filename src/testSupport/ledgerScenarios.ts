@@ -947,9 +947,10 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
         await applied(`/my/contracts/${id}/${verb}`, { agent: agent("MINE", balance), contract: contract(id, { accepted: true, fulfilled: verb === "fulfill" }) }, headers);
       };
 
-      /** A visitor's read: no header. */
+      /** A visitor's read: no session; it came through the edge proxy, so it waits in the public queue. */
+      const PUBLIC = { "X-Forwarded-For": "203.0.113.9" };
       const read = async (path: string): Promise<Json> => {
-        const res = await request(h.app).get(`${API}/earnings${path}`);
+        const res = await request(h.app).get(`${API}/earnings${path}`).set(PUBLIC);
         expect([path, res.status]).toEqual([path, 200]);
         return res.body as Json;
       };
@@ -1651,7 +1652,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
 
       it("holds only so many reads: the next one is told at once to come back, and reads answer again", async () => {
         const release = h.hold();
-        const reads = Array.from({ length: MAX_WAITING_READS + 2 }, () => request(h.app).get(`${API}/earnings`).then((r) => r));
+        const reads = Array.from({ length: MAX_WAITING_READS + 2 }, () => request(h.app).get(`${API}/earnings`).set(PUBLIC).then((r) => r));
         // While one is held, only a refused read can answer.
         const refused = await Promise.race(reads);
         expect([refused.status, refused.headers["retry-after"]]).toEqual([503, "1"]);
@@ -1667,7 +1668,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
         const server = h.app.listen(0);
         try {
           const arrived = new Promise<http.ServerResponse>((resolve) => server.on("request", (_req, res: http.ServerResponse) => { resolve(res); }));
-          const client = http.get(`http://127.0.0.1:${String((server.address() as AddressInfo).port)}${API}/earnings`);
+          const client = http.get(`http://127.0.0.1:${String((server.address() as AddressInfo).port)}${API}/earnings`, { headers: PUBLIC });
           client.on("error", () => undefined);
           const res = await arrived;
           const closed = new Promise((resolve) => res.once("close", resolve));

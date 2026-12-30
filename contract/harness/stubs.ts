@@ -152,8 +152,13 @@ export class GatewayStub extends Stub {
 
   protected override async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const rec = await record(req);
-    this.requests.push(rec);
     const key = `${rec.method} ${rec.url}`;
+    // The service asks for the gateway's queues on a timer, between cases too: no answer, and no call of any case.
+    if (key === 'GET /metrics') {
+      res.writeHead(503).end();
+      return;
+    }
+    this.requests.push(rec);
     const list = this.scripts.get(key);
     if (list === undefined) {
       this.unscripted.push(rec);

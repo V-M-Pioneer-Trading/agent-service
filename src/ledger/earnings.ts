@@ -8,7 +8,8 @@
  * Earnings are the `work` entries. `investment` stands beside them. `difference` entries are summed, only in the fleet, as
  * `unexplained`. A work entry is by its label, else `byHand` from the first labelled entry on, else `unattributed`.
  *
- * The reads are public, so they go through a queue (`http/readQueue.ts`): one runs at a time and only so many wait. A read
+ * The reads are public, so they go through a queue (`http/readQueue.ts`): one runs at a time and only so many wait (a
+ * service's own `GET /earnings` queues apart, `apart`). A read
  * takes a single connection: inside its transaction only `tx` is used.
  *
  * The routes read (meta#492) is folded in `routes.ts`; callers of one window share the read that is waiting or under way, so

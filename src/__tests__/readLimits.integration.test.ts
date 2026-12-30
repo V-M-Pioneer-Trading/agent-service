@@ -139,7 +139,7 @@ const HELD_SECONDS = 3;
     send("/transactions", MAX_WAITING_READS + 1, edge);
     send("/earnings", MAX_WAITING_READS + 1, edge);
     send("/rank", MAX_WAITING_READS + 1, { ...edge, Authorization: "Bearer t" });
-    // The reads of the copy that automation-service makes for its own public reads, at the same moment.
+    // automation-service's own reads of the copy, at the same moment.
     send("/copy/ships", 1, {});
     send("/copy/ships/S-1", 1, {});
     send("/copy/contracts", 3, {});

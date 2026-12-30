@@ -75,7 +75,7 @@ function pool() {
 }
 
 describe("the pool options", () => {
-  it("pin the DSN of the Go service: utf8mb4, UTC, big numbers as strings, dates as text, 10 connections, 10 idle", () => {
+  it("pin the DSN of the Go service: utf8mb4, UTC, big numbers as strings, dates as text, 16 connections, 16 idle", () => {
     const o = poolOptions(config);
     expect(o).toMatchObject({
       host: "db",

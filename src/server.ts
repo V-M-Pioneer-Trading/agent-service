@@ -84,6 +84,8 @@ export function clientErrorAnswer(err: NodeJS.ErrnoException): string {
  */
 export function createHttpServer(app: express.Express): http.Server {
   const server = http.createServer({ connectionsCheckingInterval: 1000, headersTimeout: 10_000, requestTimeout: 30_000, keepAliveTimeout: 120_000 }, app);
+  // Every header of a request is read, whatever their number (the size cap stays): one of them decides where a read waits.
+  server.maxHeadersCount = 0;
   server.on("checkContinue", (req, res) => { app(req as never, res as never); });
   server.on("clientError", (err: NodeJS.ErrnoException, socket) => {
     // Node's default: a socket that cannot be written to is closed.

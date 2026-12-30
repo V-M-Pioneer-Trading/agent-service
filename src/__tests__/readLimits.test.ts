@@ -28,8 +28,9 @@ const PLACES = MAX_WAITING_READS + 1;
 /** Stores whose reads wait while `hold` is on; a read begun after `open` passes. */
 function gate() {
   let waiting: (() => void)[] = [];
-  const state = { holding: true, failure: null as Error | null };
+  const state = { holding: true, failure: null as Error | null, calls: 0 };
   const pass = async (): Promise<void> => {
+    state.calls++;
     if (state.holding) await new Promise<void>((resolve) => waiting.push(resolve));
     if (state.failure !== null) throw state.failure;
   };
@@ -153,19 +154,28 @@ describe("the limits of the public reads", () => {
     expect(await statuses(await fill("/copy/ships", COPY_PLACES))).toEqual([200]);
   });
 
-  it("frees the places of callers who left", async () => {
-    const first = await fill("/copy/contracts", 1);
+  // What one read asks its store: a copy read whether there is a copy, then its rows; a deliveries read one query.
+  it.each([
+    ["/copy/contracts", MAX_WAITING_COPY_READS, 2],
+    ["/contracts/c1/deliveries", MAX_WAITING_READS, 1],
+  ])("%s: asks nothing for callers who have left, and frees their places", async (path, waiting, asked) => {
+    const first = await fill(path, 1);
     const gone: Promise<unknown>[] = [];
     server.on("request", (_req, res: http.ServerResponse) => gone.push(new Promise((resolve) => res.once("close", resolve))));
-    const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}${API}/copy/contracts`;
+    const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}${API}${path}`;
     const before = count;
-    const leaving = Array.from({ length: MAX_WAITING_COPY_READS }, () => http.get(url, { agent: false, headers: PUBLIC }).on("error", () => undefined));
+    const leaving = Array.from({ length: waiting }, () => http.get(url, { agent: false, headers: PUBLIC }).on("error", () => undefined));
     while (count < before + leaving.length) await new Promise(setImmediate);
     for (const client of leaving) client.destroy();
     await Promise.all(gone);
     h.g.release();
     expect(await statuses(first)).toEqual([200]);
-    expect(await statuses(await fill("/copy/contracts", COPY_PLACES))).toEqual([200]);
+    expect(await statuses(await fill(path, 1))).toEqual([200]);
+    expect(h.g.state.calls).toBe(2 * asked);
+    h.g.state.holding = true;
+    const again = await fill(path, waiting + 1);
+    h.g.release();
+    expect(await statuses(again)).toEqual([200]);
   });
 
   it("answers the services' reads while every queue is full", async () => {

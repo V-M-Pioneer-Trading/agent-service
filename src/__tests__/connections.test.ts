@@ -1,3 +1,4 @@
+import express from "express";
 import net from "node:net";
 import type { AddressInfo } from "node:net";
 import { createExpressAuth } from "@v-m-pioneer-trading/clerk-client";
@@ -252,5 +253,19 @@ describe("a caller who leaves before a history read answers", () => {
     expect(logged).toEqual([]);
     spy.mockRestore();
     server.close();
+  });
+});
+
+describe("the headers of a request", () => {
+  it("are all read, however many there are", async () => {
+    const server = createHttpServer(express().use((req, res) => { res.send(`seen ${String(req.headers["x-last"])}`); }));
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const head = `GET / HTTP/1.1\r\nHost: t\r\n${"a: 1\r\n".repeat(2500)}X-Last: here\r\nConnection: close\r\n\r\n`;
+      const { got } = await exchange((server.address() as AddressInfo).port, [head], (g) => g.includes("seen "));
+      expect(got).toContain("seen here");
+    } finally {
+      server.close();
+    }
   });
 });
