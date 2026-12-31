@@ -253,7 +253,7 @@ export class Earnings {
     return this.queue.run(gone, async () => {
       // Before the transaction: a second connection taken inside one can lock the whole pool for good.
       const owner = await this.agent();
-      return await this.store.transaction(async (tx) => {
+      return await this.store.snapshot(async (tx) => {
         const own = owner === null ? [] : await tx.ledgersOf(owner.symbol, owner.headquarters);
         const ledger = own.find((l) => l.endedAt === null) ?? null;
         this.labelledSince ??= await tx.firstLabelledAt();

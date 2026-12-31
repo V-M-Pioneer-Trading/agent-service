@@ -936,6 +936,14 @@
               "ok"
             ],
             "nullable": false
+          },
+          "store": {
+            "type": "string",
+            "enum": [
+              "unavailable"
+            ],
+            "nullable": false,
+            "description": "Present while MongoDB (the ledger and the rank) does not answer; the service itself is up."
           }
         },
         "required": [

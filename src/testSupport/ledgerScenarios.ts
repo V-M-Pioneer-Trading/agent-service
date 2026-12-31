@@ -34,6 +34,7 @@ async function harness(make: () => Promise<LedgerHandle>) {
   // The store, or a failure for the whole transaction once `fail` was called.
   const store: LedgerStore = Object.assign(Object.create(handle.store) as LedgerStore, {
     transaction: <T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> => (broken === null ? handle.store.transaction(fn) : Promise.reject(new Error(broken))),
+    snapshot: <T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> => (broken === null ? handle.store.snapshot(fn) : Promise.reject(new Error(broken))),
   });
   const time = { now: T0 };
   const clock = (): number => ++time.now;

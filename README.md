@@ -32,8 +32,8 @@ flowchart LR
 
     gateway["st-gateway<br/>shared rate budget"]
     st["SpaceTraders API"]
-    mongo[("MongoDB<br/>contracts, deliveries,<br/>transactions")]
-    mysql[("MySQL<br/>stored copy,<br/>ledger, rank")]
+    mongo[("MongoDB<br/>history, ledger, rank")]
+    mysql[("MySQL<br/>stored copy")]
     auth["auth-service<br/>POST /auth/v1/introspect"]
 
     browser -->|"Clerk session<br/>(human)"| router
@@ -317,7 +317,7 @@ That inconsistency is deliberate for now — see known limitations.
 | `MYSQL_PASSWORD` | `example` | Special characters are safe — the pool is built from a config object, not a connection string |
 | `MYSQL_DATABASE` | `vnm-agent-db` | |
 | `MONGODB_SRV_HOST` | none | Production: the Atlas host. TLS, and sign-in as the host's AWS role (no password). Wins over `MONGODB_URI` |
-| `MONGODB_URI` | none | Local runs and tests. With neither set, or an unusable one, the service runs and only the history is unavailable |
+| `MONGODB_URI` | none | Local runs and tests. With neither set, or an unusable one, the service runs; the history, the ledger, the earnings reads and the rank are unavailable |
 
 Both `AUTH_INTROSPECTION_*` variables are required and read before the database wait, so a
 missing one crashes the container immediately with a message naming the variable. Everything
@@ -339,6 +339,22 @@ trade answers as usual, a delivery record answers 500), goes on, and logs `histo
 write failed after … ms`. Every failed write is logged with its row. `/health` and everything that does not use the history keep answering.
 
 A rollback to an image from before this records history in MySQL again, which is not copied later.
+
+### The ledger and the rank
+
+The money ledger and our rank are kept in the same database, collections `ledgers`, `ledgerEntries`, `ledgerCycles`,
+`rank` and `counters` (`src/ledger/mongoStore.ts`, `src/rank/mongoStore.ts`, meta#574). Money is int64, times are UTC to the
+millisecond. Booking a movement and settling a read are each one MongoDB transaction.
+
+On start what MySQL holds is copied once (`db/ledgerCopy.ts`); MySQL is only read. The copy begins only into empty
+collections, writes over its own half after a break-off, and is marked done in `migrations` only when every count, sum of
+money and row agree. It logs one line: `ledger copied from MySQL in … ms: ledgers mysql=… mongodb=…, entries …, cycles …,
+rank …; all rows match field for field` (later starts: `ledger already copied …`). Until then the earnings and rank reads
+answer 500, and a booking waits in memory and is made after the copy; a restart meanwhile loses the waiting ones, and the
+next reconcile shows them as a `difference`.
+
+With MongoDB away a booking or a reconcile waits at most 3 s and a read at most 10 s. A booking past that goes on and logs
+`ledger write landed after … ms` or `ledger write failed after … ms`. `/health` stays 200 and adds `"store": "unavailable"`.
 
 ### The stored copy
 
@@ -385,7 +401,7 @@ older than its row; the stored agent's credits alone still follow a balance the 
 **Rollback runbook.** The copy tables are inert for the previous image. After reverting this PR and before rolling forward
 again, empty all five (`TRUNCATE TABLE copy_ship, copy_contract, copy_agent, copy_state, copy_difference`, one statement each),
 so that the first reconcile is a first load (no flood of differences) and no stale ship is served. **Never include `ledger` or
-`ledger_entry` or `ledger_cycle`** in that or any truncation: they are not a copy of anything and cannot be rebuilt.
+`ledger_entry` or `ledger_cycle`** in that or any truncation: they are not a copy of anything, and MongoDB was filled from them.
 
 ### The money ledger
 
@@ -447,8 +463,9 @@ in one route: one that names where it goes, then the one that took in most, then
 known, no running ledger, or begun before it counted). Callers of one window share one read and get the same bytes; each of
 them counts against the limit of 20 above.
 
-A rollback needs nothing for the ledger: the previous image ignores its tables. What it handled meanwhile shows up as one
-difference.
+A rollback to the image before meta#574 reads the ledger in MySQL as it was at the copy: what was booked in MongoDB since
+is not there, and what that image books is not copied again. The next reconcile on either side shows the gap as a
+`difference`.
 
 ### Tunable values
 
@@ -471,7 +488,7 @@ ever needed to differ between environments.
 | reset check interval | 60 s | `src/copy/index.ts` | How often the reset date is asked, and a failed replacement tried again (meta#415) |
 | answer window | 30s | `src/ledger/window.ts` | How long after a read a late answer is still held against it |
 | earnings window | 168 h | `src/ledger/earnings.ts` | Most `hours` an earnings read takes (one universe) |
-| hour windows per statement | 24 | `src/ledger/earnings.ts` | The fleet read's one statement text, sent as often as `hours` needs |
+| hour windows per statement | 24 | `src/ledger/earnings.ts` | Windows the fleet read asks the store for at a time, as often as `hours` needs |
 | reads waiting, per queue | 20 | `src/http/readQueue.ts` | Earnings reads (callers sharing a routes read included), `GET /transactions` with the deliveries reads, and `GET /rank`, each behind its one under way; one more is a `503` with `Retry-After: 1` |
 | copy reads waiting | 40 | `src/http/readQueue.ts` | The public reads of the stored copy |
 | rank walk interval | 1 h (looked at every 5 min, first after 1 min) | `src/rank/index.ts` | At most one walk of `GET /agents` an hour, failed ones included; none begins while a call waits in st-gateway's queues |
@@ -486,7 +503,7 @@ ever needed to differ between environments.
 
 ## Storage
 
-The history is in MongoDB (above); its three MySQL tables are only read by the one-off copy. They, the five copy tables and the two ledger tables are created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
+The history, the ledger and the rank are in MongoDB (above); their MySQL tables are only read by the one-off copies. They and the five copy tables are created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
 `information_schema` before widening a column or adding an index, so a boot against an
 up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
 

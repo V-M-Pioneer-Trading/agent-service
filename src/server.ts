@@ -7,17 +7,18 @@ import {
 } from "@v-m-pioneer-trading/clerk-client";
 import http from "node:http";
 import express, { type ErrorRequestHandler, type Request, type Response } from "express";
-import { COPY_LOCAL, EARNINGS_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL, RANK_LOCAL, RANK_READS_LOCAL, COPY_READS_LOCAL, HISTORY_READS_LOCAL, SERVICE_EARNINGS_LOCAL } from "./controllers/support";
+import { COPY_LOCAL, EARNINGS_LOCAL, STORE_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL, RANK_LOCAL, RANK_READS_LOCAL, COPY_READS_LOCAL, HISTORY_READS_LOCAL, SERVICE_EARNINGS_LOCAL } from "./controllers/support";
 import { Copy } from "./copy";
 import { SqlCopyStore } from "./copy/store";
 import type { HistoryStore } from "./db/history";
+import { LedgerDatabase } from "./db/ledgerDatabase";
 import { openMongo } from "./db/mongo";
 import { MongoHistoryStore } from "./db/mongoHistory";
 import { Ledger } from "./ledger";
 import { Earnings } from "./ledger/earnings";
-import { SqlLedgerStore } from "./ledger/store";
+import { MongoLedgerStore } from "./ledger/mongoStore";
 import { Rank } from "./rank";
-import { SqlRankStore } from "./rank/store";
+import { MongoRankStore } from "./rank/mongoStore";
 import { setUpDatabase } from "./db/setup";
 import { CallerGone, GatewayClient } from "./gateway/client";
 import { MAX_WAITING_COPY_READS, ReadQueue } from "./http/readQueue";
@@ -115,6 +116,8 @@ export interface AppDeps {
   readonly earnings: Earnings;
   /** Our rank among all agents (meta#525). */
   readonly rank: Rank;
+  /** Whether MongoDB answered the last thing the ledger asked of it; health says when it did not. Yes if not given. */
+  readonly storeReachable?: () => boolean;
   /** Where the autopilot gate gets its verdict (handControl.ts); automation-service on its default address if not given. */
   readonly verdictSource?: VerdictSource;
   /** Where a failed best-effort write is logged; the console's error stream if not given. */
@@ -158,6 +161,7 @@ export function createApp(deps: AppDeps) {
   app.locals[EARNINGS_LOCAL] = deps.earnings;
   app.locals[SERVICE_EARNINGS_LOCAL] = deps.earnings.apart();
   app.locals[RANK_LOCAL] = deps.rank;
+  app.locals[STORE_LOCAL] = deps.storeReachable ?? (() => true);
   app.locals[RANK_READS_LOCAL] = new ReadQueue("rank");
   app.locals[HAND_CONTROL_LOCAL] = deps.verdictSource ?? createFetchVerdict(DEFAULT_AUTOMATION_URL);
   app.locals[ERROR_LOG_LOCAL] = deps.errorLog ?? ((line: string) => { console.error(line); });
@@ -247,17 +251,19 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
 
   // Never waited for: the service serves everything else while MongoDB is unset or unreachable (meta#573).
   const log = (line: string) => { console.log(line); };
-  const history = new MongoHistoryStore(openMongo(config.mongo, log), sql, log);
+  const mongo = openMongo(config.mongo, log);
+  const history = new MongoHistoryStore(mongo, sql, log);
+  const books = new LedgerDatabase(mongo, sql, log);
 
   let app: ReturnType<typeof createApp>;
   let rank: Rank;
   let copy: Copy;
   try {
     const gateway = new GatewayClient(config.gatewayProxyUrl);
-    const ledgerStore = new SqlLedgerStore(sql);
+    const ledgerStore = new MongoLedgerStore(books);
     const universe = createUniverseSource(statusUrlFrom(config.introspection.url), STATUS_TIMEOUT_MS, (dates) => rank.observe(dates));
     copy = new Copy({ store: new SqlCopyStore(sql), ledger: new Ledger(ledgerStore, (line) => { console.error(line); }), universe, gateway });
-    rank = new Rank({ store: new SqlRankStore(sql), gateway, ourSymbol: async () => (await copy.read.owner())?.symbol ?? null });
+    rank = new Rank({ store: new MongoRankStore(books), gateway, ourSymbol: async () => (await copy.read.owner())?.symbol ?? null });
     app = createApp({
       corsAllowedOrigin: config.corsAllowedOrigin,
       auth: createExpressAuth(config.introspection),
@@ -267,6 +273,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
       earnings: new Earnings({ store: ledgerStore, agent: () => copy.read.owner() }),
       verdictSource: createFetchVerdict(config.automationServiceUrl),
       history,
+      storeReachable: () => books.reachable(),
       log: (line) => { console.log(line); },
     });
   } catch (err) {
@@ -280,6 +287,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   rank.start();
   const stopUniverseWatch = copy.watchUniverse();
   history.start();
+  books.start();
   server.listen(config.port, () => { console.log(`agent-service listening on :${String(config.port)}`);
     console.log(`hand-control gate asks ${config.automationServiceUrl}`);
   });
@@ -293,7 +301,8 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
     rank.stop();
     stopUniverseWatch();
     server.close(() => {
-      void Promise.allSettled([history.stop(), sql.close()]).then(() => process.exit(0));
+      // The ledger first: the history closes the client both use.
+      void books.stop().then(() => Promise.allSettled([history.stop(), sql.close()])).then(() => process.exit(0));
     });
     server.closeIdleConnections();
     setTimeout(() => process.exit(1), 10_000).unref();

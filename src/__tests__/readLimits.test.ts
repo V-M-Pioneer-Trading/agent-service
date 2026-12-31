@@ -66,7 +66,7 @@ async function held() {
   await memory.putAgent({ symbol: "MINE", doc: JSON.stringify(agent("MINE", 1000)), answeredAt: 0 });
   await memory.put("ship", { key: "S-1", position: 0, doc: JSON.stringify(ship("S-1")), answeredAt: 0 });
   const copyStore = gated(memory, ["rows", "row", "agent", "lastReconciledAt", "differences"], g.pass);
-  const ledgerStore = gated(new MemoryLedgerStore(), ["transaction"], g.pass);
+  const ledgerStore = gated(new MemoryLedgerStore(), ["snapshot"], g.pass);
   const history = new MemoryHistoryStore(async () => { await g.pass(); });
   const gateway = new GatewayClient("http://gateway.invalid/proxy");
   const copy = new Copy({ store: copyStore, ledger: new Ledger(new MemoryLedgerStore(), () => undefined), gateway, log: () => undefined });
