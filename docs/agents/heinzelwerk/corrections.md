@@ -40,3 +40,4 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-31 README.md:412: was "**A game reset.**" → now "**A game reset and the ledger.**", see src/ledger/index.ts:1; why: the copy has its own reset paragraph (meta#415)
 - 2026-12-31 README.md:455: was "A reconcile's one read of auth-service's status" → now "One read of auth-service's status, by a reconcile or the reset watch", plus the row "reset check interval", see src/copy/index.ts:1; why: meta#415
 - 2026-12-31 README.md:311: was "a refused connection or 404 allows" → now "a refused connection, a name that does not resolve or 404 allows" with the 503 cases and the wrong-host limit, see src/handControl.ts:67; why: a stopped container's name does not resolve (meta#413)
+- 2026-12-31 README.md:433: was no paragraph → now "**Contract payments per ship**", see src/ledger/earnings.ts:1; why: meta#503

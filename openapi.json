@@ -2764,7 +2764,7 @@
             }
           }
         },
-        "description": "Per ship over a window: every ship with an entry in it. A ship that is not listed earned 0 when the window is `covered`, else it\nis unknown. `noShip` is what belongs to no ship (contract payments).",
+        "description": "Per ship over a window: every ship with an entry in it. A ship that is not listed earned 0 when the window is `covered`, else it\nis unknown. A contract payment (accept, fulfil) counts, whole, for the ship that has the ledger's ship entries under the\npayment's work cycle label; a ship listed for one may have no other entry in the window. `noShip` is what belongs to no ship:\na payment without a label, or whose cycle has no ship entry or entries of several ships (an accept, sent before a ship has\nthe contract).",
         "tags": [
           "earnings"
         ],
