@@ -52,7 +52,10 @@ export class EarningsController extends Controller {
 
   /**
    * Per ship over a window: every ship with an entry in it. A ship that is not listed earned 0 when the window is `covered`, else it
-   * is unknown. `noShip` is what belongs to no ship (contract payments).
+   * is unknown. A contract payment (accept, fulfil) counts, whole, for the ship that has the ledger's ship entries under the
+   * payment's work cycle label; a ship listed for one may have no other entry in the window. `noShip` is what belongs to no ship:
+   * a payment without a label, or whose cycle has no ship entry or entries of several ships (an accept, sent before a ship has
+   * the contract).
    * @isInt _hours
    * @param _hours 1 to 168 (default 6)
    */

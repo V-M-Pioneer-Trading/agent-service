@@ -432,6 +432,12 @@ another service queues apart), so they cannot take the
 connections the trades need; at most 20 wait, and one more is a `503` with `Retry-After`. Who shares a routes read (below)
 counts as one that waits.
 
+**Contract payments per ship** (meta#503). Accept and fulfil are booked without a ship. The per-ship read counts such a
+payment, whole, for the ship of its work cycle label: the one ship with entries of the current ledger under that label,
+whenever received. Without a label, or with no such ship or several, it stays in `noShip`; automation-service labels an
+accept with a cycle of its own, sent before a ship has the contract. A read only: the stored entries and the other reads are
+unchanged.
+
 **Earnings per route** (meta#492). `GET /earnings/routes?window=1h|6h|reset` answers one row per route `(kind, from, to,
 good)` plus `not-named` (per kind), `by-hand` and `unattributed`; their `net` adds up to the total's. A cycle's entries are all
 in one route: one that names where it goes, then the one that took in most, then the one named last. `stepNet` and
