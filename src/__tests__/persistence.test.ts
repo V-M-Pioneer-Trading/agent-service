@@ -91,7 +91,8 @@ describe("persistCargoTrade", () => {
   it("a failed insert is logged, never thrown, with the type and the ship", async () => {
     const { store, log, logger } = setup(new Error("Data too long for column 'ship_symbol' at row 1"));
     await expect(persistCargoTrade(store, "SELL", Buffer.from("SHIP-X"), market(), logger, now)).resolves.toBeUndefined();
-    expect(log).toEqual(["failed to persist SELL transaction for SHIP-X: Data too long for column 'ship_symbol' at row 1"]);
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatch(/^failed to persist SELL transaction for SHIP-X: Data too long for column 'ship_symbol' at row 1; row \{.*"units":"[0-9]+".*"totalPrice":"[0-9]+"/);
   });
 
   it("a ship symbol that is not UTF-8 is a refusal like MySQL's: logged, nothing inserted", async () => {
@@ -123,7 +124,8 @@ describe("persistShipPurchase", () => {
   it("a failed insert is logged with the ship of the answer", async () => {
     const { store, log, logger } = setup(new Error("boom"));
     await persistShipPurchase(store, ship(), logger, now);
-    expect(log).toEqual(["failed to persist SHIP_PURCHASE transaction for NEW-1: boom"]);
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatch(/^failed to persist SHIP_PURCHASE transaction for NEW-1: boom; row \{.*"waypointSymbol":/);
   });
 });
 
@@ -155,7 +157,7 @@ describe("persistContract", () => {
   it("a failed write is logged and not thrown", async () => {
     const { store, log, logger } = setup(new Error("Data too long"));
     await persistContract(store, contract(), logger, now);
-    expect(log).toEqual(["failed to persist contract C-1: Data too long"]);
+    expect(log).toEqual(["failed to persist contract C-1: Data too long; accepted=true fulfilled=false"]);
   });
 
   it("a contract Go cannot marshal (a time with an offset of a day or more) is logged and not written", async () => {

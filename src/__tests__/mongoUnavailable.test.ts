@@ -1,3 +1,5 @@
+import dgram from "node:dgram";
+import dns from "node:dns";
 import request from "supertest";
 import { mongoTarget, openMongo } from "../db/mongo";
 import { MongoHistoryStore } from "../db/mongoHistory";
@@ -75,4 +77,40 @@ describe.each([
     expect((await request(app).get("/health")).status).toBe(200);
     expect((await request(app).get("/api/agent/v1/copy/ships")).status).toBe(503);
   });
+});
+
+// A resolver that never answers: the driver's SRV lookup has no limit of its own.
+describe("history with an SRV lookup that never answers", () => {
+  const silent = dgram.createSocket("udp4");
+  const servers = dns.promises.getServers();
+  const game = new FakeGame();
+  const logged: string[] = [];
+  let history: MongoHistoryStore;
+  let app: ReturnType<typeof createTestApp>["app"];
+
+  beforeAll(async () => {
+    await new Promise<void>((done) => silent.bind(0, "127.0.0.1", done));
+    dns.promises.setServers([`127.0.0.1:${String(silent.address().port)}`]);
+    const url = await game.listen();
+    game.script["POST /proxy/my/ships/S-1/sell"] = SALE;
+    history = new MongoHistoryStore(openMongo({ srvHost: "cluster0.example.test", uri: "" }, () => undefined), new FakeSql(), (l) => logged.push(l));
+    ({ app } = createTestApp({ history, gateway: new GatewayClient(`${url}/proxy`), errorLog: (l) => logged.push(l) }, stubCentre(WRITER)));
+  });
+  afterAll(async () => {
+    dns.promises.setServers(servers);
+    await history.stop();
+    await game.close();
+    silent.close();
+  });
+
+  it("answers a sale and a read in time, and the log line of the sale carries its row", async () => {
+    let started = Date.now();
+    const sale = await request(app).post("/api/agent/v1/ships/S-1/sell").set("Authorization", "Bearer t").send('{"symbol":"IRON","units":1}');
+    expect(sale.status).toBe(200);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(logged.join("\n")).toMatch(/failed to persist SELL transaction for S-1: .*"waypointSymbol":"W".*"units":"1".*"totalPrice":"1"/);
+    started = Date.now();
+    expect((await request(app).get("/api/agent/v1/transactions")).status).toBe(500);
+    expect(Date.now() - started).toBeLessThan(5000);
+  }, 120_000);
 });

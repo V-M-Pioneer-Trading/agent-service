@@ -178,7 +178,8 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   `db/columns.ts` what MySQL's columns refused and rounded, `db/mongoHistory.ts` the store, `db/mongo.ts` the settings
   (SRV host with AWS IAM, else a URI; constants for the timeouts and the pool of 5). Nothing connects before `listen`.
   `client.connect()` is called before first use on purpose: after a failed first connect the driver never reconnects by
-  itself. Reads wait for the one-off copy (`db/historyCopy.ts`, marker in `migrations`). Driver errors become
+  itself. Reads wait for the one-off copy (`db/historyCopy.ts`, marker in `migrations`). No request waits longer than `DEADLINE_MS` (3 s, `db/mongo.ts`): a write past it counts as failed, goes on, and logs
+  its outcome with the row. Driver errors become
   `HistoryUnavailable`, whose message goes to the caller and whose cause (it can name the host) goes only to the log.
   Unit tests use `testSupport/memoryHistory.ts`.
 * **The server** is `http.createServer` with `connectionsCheckingInterval: 1000` (Node's default of 30 s
@@ -346,7 +347,7 @@ Changing any of these breaks a known consumer.
 |---|---|---|
 | Routes, auth, validation, writes, reads | `src/__tests__/app.test.ts`, `reads.test.ts`, `writes.test.ts`, `requestBody.test.ts`, `segments.test.ts`, `policy.test.ts` | supertest against the real app (`testSupport/createTestApp.ts`), `FakeSql` for the DB, a stub gateway and a stub auth centre on loopback |
 | Gateway client and decoding | `client.test.ts`, `decode.test.ts`, `json.test.ts`, `gatewayErrors.test.ts` | stub HTTP server; the pinned fixture |
-| Config, DB, persistence | `config.test.ts`, `db.test.ts`, `sql.test.ts`, `persistence.test.ts` | `FakeSql` |
+| Config, DB, persistence | `config.test.ts`, `db.test.ts`, `sql.test.ts`, `persistence.test.ts` | `FakeSql`; `persistence.test.ts` the memory history store |
 | Connections | `connections.test.ts` | real sockets |
 | Real MySQL | `mysql.integration.test.ts`, `copy.integration.test.ts` | run when `TEST_MYSQL_HOST` is set (`TEST_MYSQL_PORT` too) |
 | The history | `history.integration.test.ts` (MongoDB, `TEST_MONGODB_URI`; the copy also needs MySQL), `mongoUnavailable.test.ts`, `columns.test.ts` | the same scenarios against the memory store and MongoDB |

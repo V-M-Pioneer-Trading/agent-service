@@ -334,7 +334,9 @@ last says it is done. Until then history reads answer 500 and writes are recorde
 `history copied from MySQL in … ms: transactions mysql=… mongodb=…` (later starts: `history already copied …`),
 `history: not ready, trying again every 30 s: …`, and `history read took … ms` / `history write took … ms` for the first
 five of each. With MongoDB unreachable a history read fails within a few seconds with `the history store is unavailable`
-and the reason is logged; `/health` and everything that does not use the history keep answering.
+and the reason is logged. No request waits longer than 3 s for the history: a write that takes longer counts as failed (the
+trade answers as usual, a delivery record answers 500), goes on, and logs `history write landed after … ms` or `history
+write failed after … ms`. Every failed write is logged with its row. `/health` and everything that does not use the history keep answering.
 
 A rollback to an image from before this records history in MySQL again, which is not copied later.
 

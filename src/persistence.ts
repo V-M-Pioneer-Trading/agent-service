@@ -15,7 +15,7 @@ import type { UnencodableTime } from "./gateway/json";
 import { stringifyJson, validLength } from "./gateway/json";
 import type { Contract, MarketTransactionResult, PurchaseShipResult } from "./gateway/schema";
 import type { HistoryStore, NewTransaction, TransactionType } from "./db/history";
-import { reasonOf } from "./db/history";
+import { reasonOf, rowText } from "./db/history";
 import { instantOfDate, instantOfTime, isZeroTime, type Instant } from "./db/time";
 
 export type Log = (line: string) => void;
@@ -48,8 +48,10 @@ function occurredAt(stamp: string | UnencodableTime, now: Date): Instant {
 }
 
 async function persist(store: HistoryStore, row: () => NewTransaction, type: TransactionType, ship: () => string, log: Log): Promise<void> {
+  let built: NewTransaction | undefined;
   try {
-    await store.insertTransaction(row());
+    built = row();
+    await store.insertTransaction(built);
   } catch (err) {
     let name: string;
     try {
@@ -57,7 +59,7 @@ async function persist(store: HistoryStore, row: () => NewTransaction, type: Tra
     } catch {
       name = "?";
     }
-    log(`failed to persist ${type} transaction for ${name}: ${reasonOf(err)}`);
+    log(`failed to persist ${type} transaction for ${name}: ${reasonOf(err)}${built === undefined ? "" : `; row ${rowText(built)}`}`);
   }
 }
 
@@ -135,7 +137,7 @@ export async function persistContract(store: HistoryStore, contract: Contract, l
       updatedAt: instantOfDate(now()),
     });
   } catch (err) {
-    log(`failed to persist contract ${contract.id}: ${reasonOf(err)}`);
+    log(`failed to persist contract ${contract.id}: ${reasonOf(err)}; accepted=${String(contract.accepted)} fulfilled=${String(contract.fulfilled)}`);
   }
 }
 

@@ -6,6 +6,7 @@
  */
 
 import type { AnyBulkWriteOperation, Db, Document } from "mongodb";
+import { COLLATION, CONTRACTS, DELIVERIES, TRANSACTIONS } from "./mongo";
 import { asText, type Sql, type SqlRow } from "./sql";
 import { deliveryOf, transactionOf, type ContractRow, type DeliveryRow, type TransactionRow, type TransactionType } from "./history";
 import { fromDatetime } from "./time";
@@ -101,8 +102,8 @@ async function copyNumbered<T extends object>(
 /** Contracts are one row each by id. One the service has written since (a later `updatedAt`) is left as it is. */
 async function copyContracts(sql: Sql, db: Db): Promise<{ mysql: number; mongodb: number; sampled: number }> {
   const source = (await sql.execute("SELECT id, faction_symbol, type, accepted, fulfilled, CAST(raw_json AS CHAR), updated_at FROM contracts ORDER BY id")).map(contract);
-  const rows = db.collection<ContractRow>("contracts");
-  const collation = { locale: "en", strength: 1 };
+  const rows = db.collection<ContractRow>(CONTRACTS);
+  const collation = COLLATION;
   if (source.length > 0) {
     await rows.bulkWrite(
       source.map(({ id, ...rest }) => ({ updateOne: { filter: { id }, update: { $setOnInsert: rest }, upsert: true, collation } })),
@@ -133,7 +134,7 @@ export async function copyHistory(sql: Sql, db: Db, log: (line: string) => void)
   const transactions = await copyNumbered(
     sql,
     db,
-    "transactions",
+    TRANSACTIONS,
     "SELECT id, type, ship_symbol, waypoint_symbol, ship_type, trade_symbol, units, price_per_unit, total_price, agent_credits, occurred_at FROM transactions",
     transaction,
     transactionOf,
@@ -141,7 +142,7 @@ export async function copyHistory(sql: Sql, db: Db, log: (line: string) => void)
   const deliveries = await copyNumbered(
     sql,
     db,
-    "contractDeliveries",
+    DELIVERIES,
     "SELECT id, contract_id, ship_symbol, trade_symbol, units, delivered_at FROM contract_deliveries",
     delivery,
     deliveryOf,

@@ -7,7 +7,7 @@ import { readLabel } from "../http/label";
 import { segmentFromEnd } from "../http/muxCompat";
 import { instantOfDate, toRfc3339 } from "../db/time";
 import { deliveryRequestSchema } from "../gateway/schema";
-import { reasonOf, type Delivery as StoredDelivery } from "../db/history";
+import { reasonOf, rowText, type Delivery as StoredDelivery } from "../db/history";
 import type { Caller, GatewayClient } from "../gateway/client";
 import type { ContractAndAgent as Decoded } from "../gateway/schema";
 import type { ContractAndAgent, Delivery, DeliveryRequest } from "./models";
@@ -98,7 +98,8 @@ export class ContractsController extends Controller {
       await historyOf(req).insertDelivery({ contractId: id, shipSymbol: body.shipSymbol, tradeSymbol: body.tradeSymbol, units: body.units, deliveredAt: at });
       row = { contractId: id, shipSymbol: body.shipSymbol, tradeSymbol: body.tradeSymbol, units: body.units, deliveredAt: toRfc3339(at) };
     } catch (err) {
-      errorLogOf(req)(`failed to record delivery: ${reasonOf(err)}`);
+      const lost = { contractId: utf8(segmentFromEnd(req, 1)), shipSymbol: body.shipSymbol, tradeSymbol: body.tradeSymbol, units: body.units };
+      errorLogOf(req)(`failed to record delivery: ${reasonOf(err)}; row ${rowText(lost)}`);
       throw new TextAnswer(500, `failed to record delivery: ${err instanceof Error ? err.message : String(err)}`);
     }
     return await answer<Delivery>(req, row);

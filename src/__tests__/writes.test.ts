@@ -172,7 +172,7 @@ describe("POST /contracts/{id}/accept and /fulfill", () => {
     const { app, errors } = await appWith({ "POST /proxy/my/contracts/C-1/accept": ok(CONTRACT_AND_AGENT) }, new MemoryHistoryStore(() => { throw new Error("Data too long for column 'id'"); }));
     const res = await post(app, "/api/agent/v1/contracts/C-1/accept");
     expect([res.status, res.text]).toEqual([200, `${CONTRACT_AND_AGENT}\n`]);
-    expect(errors).toEqual(["failed to persist contract C-1: Data too long for column 'id'"]);
+    expect(errors).toEqual([expect.stringMatching(/^failed to persist contract C-1: Data too long for column 'id'; accepted=/)]);
   });
 
   it("an empty 2xx answer is the zero result, and the zero contract is recorded", async () => {
@@ -240,7 +240,7 @@ describe("POST /ships/purchase", () => {
     const { app, errors } = await appWith({ "POST /proxy/my/ships": ok(PURCHASE) }, new MemoryHistoryStore(() => { throw new Error("nope"); }));
     const res = await post(app, route, '{"shipType":"A","waypointSymbol":"B"}');
     expect(res.status).toBe(200);
-    expect(errors).toEqual(["failed to persist SHIP_PURCHASE transaction for NEW-1: nope"]);
+    expect(errors).toEqual([expect.stringContaining('failed to persist SHIP_PURCHASE transaction for NEW-1: nope; row {')]);
   });
 });
 
@@ -339,7 +339,7 @@ describe.each([
     const { app, errors } = await appWith({ [upstream]: ok(MARKET) }, new MemoryHistoryStore(() => { throw new Error("Out of range value for column 'units'"); }));
     const res = await post(app, route, '{"symbol":"X","units":1}');
     expect([res.status, res.text]).toEqual([200, `${MARKET}\n`]);
-    expect(errors).toEqual([`failed to persist ${type} transaction for S-1: Out of range value for column 'units'`]);
+    expect(errors).toEqual([expect.stringContaining(`failed to persist ${type} transaction for S-1: Out of range value for column 'units'`)]);
   });
 });
 

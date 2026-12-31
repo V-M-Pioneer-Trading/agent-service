@@ -9,6 +9,17 @@ import os from "node:os";
 import type { MongoConfig } from "../config";
 
 export const DATABASE = "agent";
+export const TRANSACTIONS = "transactions";
+export const DELIVERIES = "contractDeliveries";
+export const CONTRACTS = "contracts";
+/** Ship symbols and contract ids match without regard to case or accents, as MySQL's default collation did. */
+export const COLLATION = { locale: "en", strength: 1 } as const;
+
+/**
+ * The longest a request waits for the history, connect, SRV lookup and indexes included: the limits below do not cover
+ * the lookup, and the driver retries a write. A trade's caller gives up after 15 s and may then buy again.
+ */
+export const DEADLINE_MS = 3000;
 
 /** A failing request must answer soon, not wait for the store (meta#570). */
 export const SELECTION_TIMEOUT_MS = 2000;

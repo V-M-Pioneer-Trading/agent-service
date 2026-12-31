@@ -109,6 +109,9 @@ export function reasonOf(err: unknown): string {
   return err.cause === undefined ? err.message : `${err.message}: ${reasonOf(err.cause)}`;
 }
 
+/** A row as one line of a log, so that a lost one can be written again by hand. It holds no secret. */
+export const rowText = (row: object): string => JSON.stringify(row, (_key, v: unknown) => (typeof v === "bigint" ? v.toString() : v));
+
 const time = (date: Date): string => toRfc3339(instantOfDate(date));
 
 export const deliveryOf = (r: DeliveryRow): Delivery => ({

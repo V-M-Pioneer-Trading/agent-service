@@ -1,12 +1,16 @@
 import net from "node:net";
 import os from "node:os";
 import { MongoClient } from "mongodb";
+import request from "supertest";
 import { migrate } from "../db/migrate";
 import type { HistoryStore, NewTransaction } from "../db/history";
 import { openMongo } from "../db/mongo";
 import { MongoHistoryStore } from "../db/mongoHistory";
 import { MysqlSql, type Sql } from "../db/sql";
 import { instantOfTime } from "../db/time";
+import { GatewayClient } from "../gateway/client";
+import { createTestApp, stubCentre } from "../testSupport/createTestApp";
+import { FakeGame } from "../testSupport/fakeGame";
 import { FakeSql } from "../testSupport/fakeSql";
 import { MemoryHistoryStore } from "../testSupport/memoryHistory";
 
@@ -22,6 +26,8 @@ const mysql = {
   database: `${process.env.TEST_MYSQL_DATABASE ?? "vnm-agent-db"}-history`,
 };
 
+const WRITER = { state: "active", identity: { sub: "u", kind: "operator", scopes: ["fleet:control"] } } as const;
+const SALE = '{"data":{"agent":{"symbol":"A","credits":5},"transaction":{"shipSymbol":"S-1","waypointSymbol":"W","tradeSymbol":"IRON","type":"SELL","units":1,"pricePerUnit":1,"totalPrice":1,"timestamp":"2026-03-04T05:06:07Z"}}}';
 const at = (stamp: string) => instantOfTime(stamp);
 const trade = (over: Partial<NewTransaction> = {}): NewTransaction => ({
   type: "SELL", shipSymbol: "Ship-É1", waypointSymbol: "W", shipType: null, tradeSymbol: "T", units: 1n, pricePerUnit: 2n,
@@ -29,12 +35,14 @@ const trade = (over: Partial<NewTransaction> = {}): NewTransaction => ({
 });
 
 const settings = { srvHost: "", uri: uri ?? "" };
-const open = (sql: Sql = new FakeSql(), log: string[] = []): MongoHistoryStore => new MongoHistoryStore(openMongo(settings, () => undefined), sql, (l) => log.push(l));
+// Never `agent`: these tests drop it, and a developer's own history is in that one.
+const DATABASE = "agent-history-test";
+const open = (sql: Sql = new FakeSql(), log: string[] = []): MongoHistoryStore => new MongoHistoryStore(openMongo(settings, () => undefined), sql, (l) => log.push(l), DATABASE);
 
 async function dropDatabase(): Promise<void> {
   const client = new MongoClient(settings.uri, { runtimeAdapters: { os } });
   try {
-    await client.db("agent").dropDatabase();
+    await client.db(DATABASE).dropDatabase();
   } finally {
     await client.close();
   }
@@ -43,7 +51,7 @@ async function dropDatabase(): Promise<void> {
 async function documents(collection: string): Promise<Record<string, unknown>[]> {
   const client = new MongoClient(settings.uri, { runtimeAdapters: { os } });
   try {
-    return await client.db("agent").collection(collection).find({}, { projection: { _id: 0 } }).toArray();
+    return await client.db(DATABASE).collection(collection).find({}, { projection: { _id: 0 } }).toArray();
   } finally {
     await client.close();
   }
@@ -129,7 +137,7 @@ describe("the history in memory", () => {
     await new Promise<void>((r) => proxy.listen(0, "127.0.0.1", r));
     const { port } = proxy.address() as net.AddressInfo;
     const log: string[] = [];
-    const store = new MongoHistoryStore(openMongo({ srvHost: "", uri: `mongodb://127.0.0.1:${String(port)}/?directConnection=true` }, () => undefined), new FakeSql(), (l) => log.push(l));
+    const store = new MongoHistoryStore(openMongo({ srvHost: "", uri: `mongodb://127.0.0.1:${String(port)}/?directConnection=true` }, () => undefined), new FakeSql(), (l) => log.push(l), DATABASE);
     try {
       store.start(100);
       await expect(store.listTransactions({ shipSymbol: "", type: null, limit: 1 })).rejects.toThrow("the history store is unavailable");
@@ -142,6 +150,35 @@ describe("the history in memory", () => {
       proxy.close();
     }
   }, 30_000);
+
+  it("answers a sale in time while the store takes no write, logs the row, and keeps it once when the write lands", async () => {
+    const game = new FakeGame();
+    const url = await game.listen();
+    game.script["POST /proxy/my/ships/S-1/sell"] = SALE;
+    const logged: string[] = [];
+    const history = make(undefined, logged);
+    const { app } = createTestApp({ history, gateway: new GatewayClient(`${url}/proxy`), errorLog: (l) => logged.push(l) }, stubCentre(WRITER));
+    const admin = new MongoClient(settings.uri, { runtimeAdapters: { os } });
+    try {
+      // Connected, indexed and copied before the store stops taking writes.
+      expect(await history.listTransactions({ shipSymbol: "", type: null, limit: 1 })).toEqual([]);
+      await admin.db("admin").command({ fsync: 1, lock: true });
+      try {
+        const started = Date.now();
+        const sale = await request(app).post("/api/agent/v1/ships/S-1/sell").set("Authorization", "Bearer t").send('{"symbol":"IRON","units":1}');
+        expect(sale.status).toBe(200);
+        expect(Date.now() - started).toBeLessThan(5000);
+        expect(logged.join("\n")).toMatch(/failed to persist SELL transaction for S-1: .*"totalPrice":"1"/);
+      } finally {
+        await admin.db("admin").command({ fsyncUnlock: 1 });
+      }
+      while (!logged.some((l) => l.startsWith("history write landed"))) await new Promise((r) => setTimeout(r, 50));
+      expect(await documents("transactions")).toHaveLength(1);
+    } finally {
+      await admin.close();
+      await game.close();
+    }
+  }, 60_000);
 });
 
 (uri === undefined || mysqlHost === undefined ? describe.skip : describe)("the one-off copy from MySQL", () => {
