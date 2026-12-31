@@ -7,12 +7,12 @@ of its own**: the caller sends a Clerk session or machine token, auth-service ve
 service relays it verbatim to st-gateway, and st-gateway injects the agent's SpaceTraders token.
 That single fact explains most of the design —
 including why the two history endpoints need no session at all (they never touch SpaceTraders).
-Every read is public (the stored copy, the earnings and the two history reads come from our MySQL); the live read routes that asked the game
+Every read is public (the stored copy, the earnings and the two history reads come from what we store); the live read routes that asked the game
 for a signed-in session were retired in meta#306. Writes need `fleet:control`.
 
 What the service *does* keep is history. Ship purchases, cargo purchases and cargo sells are
 the actions that spend or earn credits, so they are owned here rather than in fleet-service,
-and each one is written to a local MySQL transaction log after the game confirms it. Contract
+and each one is written to the transaction history in MongoDB (database `agent`, meta#573) after the game confirms it. Contract
 accepts and fulfils are recorded the same way. Deliveries are made by fleet-service, which
 reports each one here: a plain insert with no gateway call, answering 500 if the write fails.
 
@@ -32,7 +32,8 @@ flowchart LR
 
     gateway["st-gateway<br/>shared rate budget"]
     st["SpaceTraders API"]
-    mysql[("MySQL<br/>contracts, deliveries,<br/>transactions")]
+    mongo[("MongoDB<br/>contracts, deliveries,<br/>transactions")]
+    mysql[("MySQL<br/>stored copy,<br/>ledger, rank")]
     auth["auth-service<br/>POST /auth/v1/introspect"]
 
     browser -->|"Clerk session<br/>(human)"| router
@@ -44,7 +45,8 @@ flowchart LR
     router --> store
     client -->|"session forwarded →<br/>interactive / background lane"| gateway
     gateway --> st
-    store --> mysql
+    store --> mongo
+    router --> mysql
 ```
 
 agent-service verifies no token itself (auth-design.md decision 21). It sends the bearer it
@@ -82,7 +84,7 @@ flowchart TD
     center -->|"active"| handler
 
     handler --> up{"calls<br/>SpaceTraders?"}
-    up -->|no| db[("read/write MySQL")] --> ok["200"]
+    up -->|no| db[("read/write the store")] --> ok["200"]
     up -->|yes| gw["st-gateway"]
     gw -->|"2xx"| persist["persist history<br/>(best effort)"] --> ok
     gw -->|"4xx / 5xx"| passthru["upstream status<br/>passed through"]
@@ -105,7 +107,7 @@ sequenceDiagram
     participant A as agent-service
     participant G as st-gateway
     participant S as SpaceTraders
-    participant D as MySQL
+    participant D as MongoDB
 
     C->>A: POST /ships/{sym}/purchase
     A->>A: ask auth-service, check fleet:control
@@ -114,7 +116,7 @@ sequenceDiagram
     G->>S: forward within rate budget
     S-->>G: transaction + new agent credits
     G-->>A: 200
-    A->>D: INSERT INTO transactions
+    A->>D: insert into transactions
     Note over A,D: best effort — the purchase already<br/>happened and cannot be undone, so a<br/>failed write is logged, not surfaced
     A-->>C: 200 with the game's own response
 ```
@@ -124,7 +126,7 @@ sequenceDiagram
 ### Prerequisites
 
 * Node 24 (`engines` in `package.json`)
-* Docker, for the MySQL container
+* Docker, for the MySQL and MongoDB containers
 * A reachable auth-service and its introspection secret — **the service refuses to start
   without `AUTH_INTROSPECTION_URL` and `AUTH_INTROSPECTION_SECRET`.** `meta/docker-compose.yml`
   runs one on `localhost:8082` with the secret `local-dev-introspection-secret`.
@@ -134,11 +136,12 @@ sequenceDiagram
 ```bash
 export AUTH_INTROSPECTION_URL=http://localhost:8082/auth/v1/introspect   # the FULL endpoint URL
 export AUTH_INTROSPECTION_SECRET=local-dev-introspection-secret
-docker compose up -d mysql                                                # MySQL on :3306
+docker compose up -d mysql mongo                                          # MySQL on :3306, MongoDB on :27017
 
 npm ci --ignore-scripts
 npm run build
-MYSQL_HOST=127.0.0.1 MYSQL_USER=user MYSQL_PASSWORD=pass PORT=8080 npm start
+MYSQL_HOST=127.0.0.1 MYSQL_USER=user MYSQL_PASSWORD=pass \
+  MONGODB_URI='mongodb://localhost:27017/?directConnection=true' PORT=8080 npm start
 ```
 
 `PORT` matters: the service defaults to port 80 to match its deployment, and binding 80
@@ -173,8 +176,9 @@ request there with auto-merge on, which lands on `main` once meta's required che
 
 ```bash
 npm test                              # jest; no network needed
-TEST_MYSQL_HOST=127.0.0.1 npm test    # also runs the real-MySQL integration test (what CI does)
-node scripts/run-contract.cjs          # the black-box contract suite against this build (needs MySQL; see contract/README.md)
+TEST_MYSQL_HOST=127.0.0.1 npm test    # also runs the real-MySQL integration tests (what CI does)
+TEST_MONGODB_URI='mongodb://127.0.0.1:27017/?directConnection=true' npm test   # and the MongoDB ones; they DROP database `agent`
+node scripts/run-contract.cjs          # the black-box contract suite against this build (needs MySQL and MongoDB; see contract/README.md)
 ```
 
 The DB layer is exercised through a fake `Sql` door, the gateway through a stub HTTP server and
@@ -186,7 +190,7 @@ the built image (or process) and plays st-gateway and auth-service itself; CI ru
 
 CI (`.github/workflows/container.yml`) reports three required checks on every pull request:
 `test` (dependency allowlist, audit, typecheck, build, spec freshness, unit tests with a real
-MySQL), `contract` (the contract suite against the image) and `image` (a push-less build of the
+MySQL and MongoDB), `contract` (the contract suite against the image) and `image` (a push-less build of the
 arm64 image). A push to `main` builds and pushes
 `ghcr.io/v-m-pioneer-trading/agent-service:latest` and `:sha-<40 hex>`, then redeploys through
 SSM on the shared host, but only when that commit is still the tip of `main`. A `v*` tag pushes
@@ -312,10 +316,27 @@ That inconsistency is deliberate for now — see known limitations.
 | `MYSQL_USER` | `root` | |
 | `MYSQL_PASSWORD` | `example` | Special characters are safe — the pool is built from a config object, not a connection string |
 | `MYSQL_DATABASE` | `vnm-agent-db` | |
+| `MONGODB_SRV_HOST` | none | Production: the Atlas host. TLS, and sign-in as the host's AWS role (no password). Wins over `MONGODB_URI` |
+| `MONGODB_URI` | none | Local runs and tests. With neither set, or an unusable one, the service runs and only the history is unavailable |
 
 Both `AUTH_INTROSPECTION_*` variables are required and read before the database wait, so a
 missing one crashes the container immediately with a message naming the variable. Everything
 else has a working default. `CLERK_JWT_KEY` / `CLERK_ISSUER` are no longer read.
+
+### The history
+
+Transactions, contract deliveries and contracts are kept in MongoDB, database `agent`, collections `transactions`,
+`contractDeliveries` and `contracts` (`src/db/mongoHistory.ts`, meta#573). Ship symbols and contract ids match without
+regard to case or accents, times are whole seconds, and the service refuses what MySQL's columns refused (`db/columns.ts`).
+
+On start the history that MySQL holds is copied once (`db/historyCopy.ts`); MySQL is only read, and a marker written
+last says it is done. Until then history reads answer 500 and writes are recorded. The log lines that report it:
+`history copied from MySQL in … ms: transactions mysql=… mongodb=…` (later starts: `history already copied …`),
+`history: not ready, trying again every 30 s: …`, and `history read took … ms` / `history write took … ms` for the first
+five of each. With MongoDB unreachable a history read fails within a few seconds with `the history store is unavailable`
+and the reason is logged; `/health` and everything that does not use the history keep answering.
+
+A rollback to an image from before this records history in MySQL again, which is not copied later.
 
 ### The stored copy
 
@@ -447,15 +468,13 @@ ever needed to differ between environments.
 
 ## Storage
 
-Three history tables, five copy tables and two ledger tables, created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
+The history is in MongoDB (above); its three MySQL tables are only read by the one-off copy. They, the five copy tables and the two ledger tables are created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
 `information_schema` before widening a column or adding an index, so a boot against an
 up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
 
 | Table | Written by | Read by |
 |---|---|---|
-| `contracts` | accept / fulfill contract | nothing yet — kept for later reporting |
-| `contract_deliveries` | `POST .../deliveries` (fleet-service) | `GET .../deliveries` |
-| `transactions` | ship purchase, cargo purchase, cargo sell | `GET /transactions` |
+| `contracts`, `contract_deliveries`, `transactions` | nothing since meta#573 | the one-off copy into MongoDB |
 | `copy_ship`, `copy_contract` | `apply`, reconcile | `GET /copy/ships`, `/copy/contracts` (one row per ship or contract: `doc` is the object as written by `stringifyJson`, `position` the game's order) |
 | `copy_agent`, `copy_state` | `apply`, reconcile | `/copy/agent`, `GET /copy` (one row each) |
 | `copy_difference` | reconcile | `GET /copy/differences` |

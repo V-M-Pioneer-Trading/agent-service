@@ -56,7 +56,7 @@ export const rankReadsOf = (req: Request): ReadQueue => req.app.locals[RANK_READ
 /** Whether the caller has hung up. */
 export const goneOf = (req: Request) => (): boolean => req.socket.destroyed;
 
-/** The history tables (the app was built with them). */
+/** The history (the app was built with it). */
 export const historyOf = (req: Request): HistoryStore => req.app.locals[HISTORY_LOCAL] as HistoryStore;
 
 /** The queue of `GET /transactions` and the deliveries reads, its own: these and the other public reads do not push each other out. */

@@ -1,10 +1,9 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import request from "supertest";
-import { HistoryStore } from "../db/history";
+import { MemoryHistoryStore } from "../testSupport/memoryHistory";
 import { GatewayClient } from "../gateway/client";
 import { createFetchVerdict, type Verdict } from "../handControl";
-import { FakeSql } from "../testSupport/fakeSql";
 import { createTestApp, stubCentre } from "../testSupport/createTestApp";
 
 const AGENT = '{"accountId":"A","symbol":"S","headquarters":"H","credits":9,"startingFaction":"F","shipCount":3}';
@@ -35,7 +34,7 @@ function appWith(verdict: Verdict | (() => Promise<Verdict>), identity: typeof O
   const { app } = createTestApp(
     {
       gateway: new GatewayClient("http://gateway.invalid/proxy", fakeFetch),
-      history: new HistoryStore(new FakeSql()),
+      history: new MemoryHistoryStore(),
       verdictSource: verdicts,
       errorLog: () => undefined,
     },

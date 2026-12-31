@@ -16,13 +16,13 @@ code pass.
 | Install | `npm ci --ignore-scripts` (never plain `npm ci`, never `npm install` in CI) |
 | Typecheck / build / test | `npm run typecheck` / `npm run build` / `npm test` |
 | Lint | `npm run lint` (`eslint . --max-warnings 0`, the shared `@v-m-pioneer-trading/eslint-config`, meta#105; a step of the `test` job after the typecheck). No baseline: fix the code, or add an `eslint-disable-next-line <rule> -- <why>` that says why (a disable with no reason, or one that disables nothing, is itself an error). `contract/` and `src/generated/` are not linted. A script that uses `require()` is named `.cjs` (with a `.d.cts` for the tests that import it), not disabled |
-| Real-MySQL integration test | `TEST_MYSQL_HOST=127.0.0.1 npm test` (CI does; `docker compose up -d mysql` locally) |
+| Integration tests | `TEST_MYSQL_HOST=127.0.0.1 TEST_MONGODB_URI='mongodb://127.0.0.1:27017/?directConnection=true' npm test` (CI does; `docker compose up -d mysql mongo` locally; the MongoDB tests drop database `agent`) |
 | Regenerate the OpenAPI spec | `npm run openapi` (CI fails on drift in `openapi.json`) |
 | Dependency allowlist | `npm run check:deps`; a new direct dependency needs a line in `allowed-dependencies.txt` |
-| Contract suite against this build | `npm run build`, then `node scripts/run-contract.cjs` (runs `contract/` unchanged with `CONTRACT_COMMAND`; set `CONTRACT_IMAGE` to use an image). Needs a MySQL: `CONTRACT_MYSQL_*` as in `contract/README.md`, and a fresh database |
+| Contract suite against this build | `npm run build`, then `node scripts/run-contract.cjs` (runs `contract/` unchanged with `CONTRACT_COMMAND`; set `CONTRACT_IMAGE` to use an image). Needs a MySQL and a MongoDB: `CONTRACT_MYSQL_*` and `CONTRACT_MONGODB_URI` as in `contract/README.md`, and a fresh database |
 | Production probe | `node scripts/cutover-probe.mjs --dry-run` lists the checks; a real run needs `OPERATOR_TOKEN` (see the script header). Prints status codes and member names only, never a token. `cutoverProbe.test.ts` runs it against a stub |
 | Run locally | `PORT=8080 AUTH_INTROSPECTION_URL=http://localhost:8082/auth/v1/introspect AUTH_INTROSPECTION_SECRET=local-dev-introspection-secret npm start` (after `npm run build`) |
-| Start MySQL only | `docker compose up -d mysql` |
+| Start the stores only | `docker compose up -d mysql mongo` |
 
 CI is `.github/workflows/container.yml`. Required checks on `main` (enforce_admins on):
 `test`, `image`, `contract`. A job must keep exactly those names. The deploy job (`docker`)
@@ -174,6 +174,13 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   idle, none older than 3 minutes (checked at checkout), 15 pings 2 s apart at startup, all before any port is
   bound. `db/migrate.ts` is the schema, shared unchanged with the earlier implementation (a rollback to it
   must keep working).
+* **The history is in MongoDB** (meta#573, database `agent`): `db/history.ts` is the interface and the answers' shapes,
+  `db/columns.ts` what MySQL's columns refused and rounded, `db/mongoHistory.ts` the store, `db/mongo.ts` the settings
+  (SRV host with AWS IAM, else a URI; constants for the timeouts and the pool of 5). Nothing connects before `listen`.
+  `client.connect()` is called before first use on purpose: after a failed first connect the driver never reconnects by
+  itself. Reads wait for the one-off copy (`db/historyCopy.ts`, marker in `migrations`). Driver errors become
+  `HistoryUnavailable`, whose message goes to the caller and whose cause (it can name the host) goes only to the log.
+  Unit tests use `testSupport/memoryHistory.ts`.
 * **The server** is `http.createServer` with `connectionsCheckingInterval: 1000` (Node's default of 30 s
   makes the 10 s header timeout 10 to 40 s) and `headersTimeout`/`requestTimeout`; an answer that leaves the
   request body unread closes the connection (`closeWhenBodyUnread`: no listener on the socket, which would
@@ -195,7 +202,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   swagger-ui-dist's own `index.html` and `swagger-initializer.js` (the Petstore demo) are `404`.
 * **Known deviations** from the old implementation: ship component `condition`/`integrity` are float64 (#62);
   `deliveredAt` has millisecond precision; MySQL's error text
-  in a 500 body or log line is mysql2's; forwarded JSON is not HTML-escaped; three or more repeats of one list
+  in a 500 body or log line is mysql2's (a history failure says `the history store is unavailable`); forwarded JSON is not HTML-escaped; three or more repeats of one list
   key with a shorter middle one decode differently (stale-slice quirk, not reproduced).
 
 ## Module map
@@ -214,7 +221,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/rank/` | Our rank by credits (meta#525): `index.ts` (`Rank`: hourly walk of `GET /agents`, background lane, only while st-gateway's queues are empty), `store.ts` (the `rank_state` row). `GET /rank` is stored data only | `gateway`, `db` |
 | `src/authStatus.ts` | The universe's reset date from auth-service's public status (2 s, no retry, unknown on any failure); the URL is `AUTH_INTROSPECTION_URL` with `/status` for `/introspect` | stdlib |
 | `src/gateway/` | The only outbound HTTP to st-gateway: `client.ts`, `decode.ts`, `schema.ts`, `json.ts`, `location.ts`, `errors.ts` | stdlib |
-| `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `history.ts` (rows), `time.ts` | `mysql2` |
+| `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `time.ts`; the history: `history.ts`, `columns.ts`, `mongo.ts`, `mongoHistory.ts`, `historyCopy.ts` | `mysql2`, `mongodb` |
 | `src/persistence.ts` | Best-effort history writes after the game confirms | `db` |
 | `src/http/` | muxCompat, body, query, json, cors | stdlib |
 | `src/swagger.ts` | Swagger UI over `openapi.json` | `swagger-ui-express` |
@@ -280,7 +287,8 @@ Stated so a violation is recognisable in review:
 **Startup, in order.** Read and validate the introspection config first (instant; a missing
 `AUTH_INTROSPECTION_*` must crash the container inside the bootstrap script's ~30 s liveness window rather than
 after a slow MySQL ping loop), then the database (pool, ping with retry, migrate), the gateway address (read
-once), the route policy, and only then bind `PORT` (default 80).
+once), the route policy, and only then bind `PORT` (default 80). MongoDB is never waited for: the history copy starts
+beside `listen` and retries.
 
 **Migration order:** create tables, widen columns (`WIDENED_COLUMNS`), add columns (`ADDED_COLUMNS`), create indexes
 (`INDEXES`). Widening precedes indexing so an index is never built on a column about to be rebuilt; an added column exists
@@ -306,6 +314,7 @@ Changing any of these breaks a known consumer.
 | `POST /contracts/{id}/deliveries` request body | fleet-service | `{shipSymbol, tradeSymbol, units}`; needs `fleet:control` since meta#71 |
 | `AUTH_INTROSPECTION_URL`, `AUTH_INTROSPECTION_SECRET`, `X-Introspection-Secret` | infrastructure `agent-service/main.tf`, meta compose, auth-service | Names fixed by `meta/fixtures/introspection.json` |
 | The five auth sentences and their statuses | command-interface, automation-service's classifier | clerk-client's messages |
+| `MONGODB_SRV_HOST`, `MONGODB_URI` | infrastructure `agent-service/main.tf`, meta compose | The same names as market-service's |
 | The MySQL schema | the previous (Go) image, for a rollback | See invariant 7; the `copy_*` and ledger tables are additive and inert for it, and the route columns are nullable |
 | `X-Work-Kind`, `X-Work-Cycle`, `X-Work-Contract`, `X-Work-From`, `X-Work-To`, `X-Work-Good` | fleet-service (on `/copy/apply`), automation-service | 1-64 printable ASCII; stored byte for byte |
 | `/api/agent/v1/earnings*` routes | command-interface, automation-service | Reads public, the cycle report `fleet:control`; null means unknown, never 0 (meta#475) |
@@ -340,6 +349,7 @@ Changing any of these breaks a known consumer.
 | Config, DB, persistence | `config.test.ts`, `db.test.ts`, `sql.test.ts`, `persistence.test.ts` | `FakeSql` |
 | Connections | `connections.test.ts` | real sockets |
 | Real MySQL | `mysql.integration.test.ts`, `copy.integration.test.ts` | run when `TEST_MYSQL_HOST` is set (`TEST_MYSQL_PORT` too) |
+| The history | `history.integration.test.ts` (MongoDB, `TEST_MONGODB_URI`; the copy also needs MySQL), `mongoUnavailable.test.ts`, `columns.test.ts` | the same scenarios against the memory store and MongoDB |
 | The money ledger and earnings per route | `ledger.test.ts` (memory store), `earnings.test.ts` (the fleet read's statement text, the earnings routes in the spec), `ledger.integration.test.ts` (MySQL, database `<TEST_MYSQL_DATABASE>-ledger`): the same scenarios, `testSupport/ledgerScenarios.ts` | supertest, `fakeGame.ts`, entries read through the ledger store |
 | The stored copy | `copy.test.ts` (memory store), `copy.integration.test.ts` (MySQL): the same scenarios, `testSupport/copyScenarios.ts` | supertest, `testSupport/fakeGame.ts` (a counting fake st-gateway), a fake clock |
 | Tooling | `dependencies.test.ts`, `runContract.test.ts` | the dependency checker and the contract judge, pure |

@@ -7,12 +7,11 @@
 import request from "supertest";
 import { Copy } from "../copy";
 import type { AgentRow, CopyStore, Difference, Kind, NewDifference, Row } from "../copy/store";
-import { HistoryStore } from "../db/history";
+import { MemoryHistoryStore } from "./memoryHistory";
 import { GatewayClient } from "../gateway/client";
 import { Ledger } from "../ledger";
 import { agent, contract, FakeGame, iso, line, ship, T0, type Json } from "./fakeGame";
 import { createTestApp, stubCentre } from "./createTestApp";
-import { FakeSql } from "./fakeSql";
 import { MemoryLedgerStore } from "./memoryLedgerStore";
 
 export interface StoreHandle {
@@ -82,7 +81,7 @@ async function harness(make: () => Promise<StoreHandle>) {
   const log: string[] = [];
   const ledgerStore = new MemoryLedgerStore();
   const copy = new Copy({ store, ledger: new Ledger(ledgerStore, (l) => void log.push(l)), gateway, clock, log: (l) => void log.push(l) });
-  const deps = { gateway, copy, history: new HistoryStore(new FakeSql()), errorLog: () => undefined };
+  const deps = { gateway, copy, history: new MemoryHistoryStore(), errorLog: () => undefined };
   const writer = createTestApp(deps, stubCentre(WRITER)).app;
   const reader = createTestApp(deps, stubCentre(READER)).app;
   const get = (path: string, app = writer) => request(app).get(`${API}${path}`).set("Authorization", SESSION);

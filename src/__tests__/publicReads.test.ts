@@ -3,10 +3,9 @@ import path from "node:path";
 import request from "supertest";
 import { routePolicy } from "../auth";
 import { Copy } from "../copy";
-import { HistoryStore } from "../db/history";
+import { MemoryHistoryStore } from "../testSupport/memoryHistory";
 import { GatewayClient } from "../gateway/client";
 import { agent, contract, FakeGame, ship } from "../testSupport/fakeGame";
-import { FakeSql } from "../testSupport/fakeSql";
 import { MemoryCopyStore } from "../testSupport/memoryCopyStore";
 import { MemoryLedgerStore } from "../testSupport/memoryLedgerStore";
 import { Ledger } from "../ledger";
@@ -26,7 +25,7 @@ async function harness() {
   const url = await game.listen();
   const gateway = new GatewayClient(`${url}/proxy`);
   const copy = new Copy({ store: new MemoryCopyStore(), ledger: new Ledger(new MemoryLedgerStore(), () => undefined), gateway, log: () => undefined });
-  const deps = { gateway, copy, history: new HistoryStore(new FakeSql()), errorLog: () => undefined };
+  const deps = { gateway, copy, history: new MemoryHistoryStore(), errorLog: () => undefined };
   const appFor = (answer: Parameters<typeof stubCentre>[0]) => createTestApp(deps, stubCentre(answer));
   return { game, appFor, stop: () => game.close() };
 }
