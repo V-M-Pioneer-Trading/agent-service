@@ -242,7 +242,7 @@ they are not part of the resource API's compatibility surface.
 | GET | `/earnings?hours=` | public | The fleet over time: one-hour buckets, newest first, and their total (meta#475) |
 | GET | `/earnings/ships?hours=`, `/earnings/kinds?hours=` | public | Per ship and per kind of work over a window |
 | GET | `/earnings/contracts`, `/earnings/cycle?cycle=` | public | Per contract, and what one cycle label earned and spent |
-| GET | `/earnings/routes?window=1h\|6h\|reset` | public | Per route: money, finished cycles and their average time, in steps (meta#492) |
+| GET | `/earnings/routes?window=1h\|6h\|reset` | public | Per route: money, finished cycles and their average time, in steps (meta#492); one answer per window, served again for 5 s (meta#524) |
 | POST | `/earnings/cycles` | `fleet:control` | Report of a finished work cycle: label and route headers, body `startedAt` |
 | GET | `/copy` | public | How the stored copy stands: `{ lastReconciledAt, reconciling, startedAt, latestDifferenceId }` |
 | GET | `/copy/agent`, `/copy/ships`, `/copy/ships/{shipSymbol}`, `/copy/contracts` | public | The stored copy (`Agent`, `Ship`, `Contract`), never a call to the game; 503 + `Retry-After: 10` before the first reconcile |

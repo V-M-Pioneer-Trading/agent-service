@@ -12,17 +12,20 @@
  * service's own `GET /earnings` queues apart, `apart`). A read
  * takes a single connection: inside its transaction only `tx` is used.
  *
- * The routes read (meta#492) is folded in `routes.ts`; callers of one window share the read that is waiting or under way, so
- * the queue holds at most one per window. One who joins counts against the same limit as a read that waits, and its answer is
- * written to text once for all of them, so a flood neither grows without bound nor serialises the same answer over and over.
+ * The routes read (meta#492) is folded in `routes.ts`. It folds the whole ledger of the week, on the event loop that the ship
+ * actions use, so it is folded in steps and there is one answer per window (meta#524): callers share the read that is waiting or under way, and its text
+ * is served again for `ROUTES_KEPT_MS`. So the queue holds at most one per window, and three answers are all that is kept. One
+ * who joins counts against the same limit as a read that waits. An answer is for one agent and one current ledger, which
+ * every caller looks up (once for all who ask at the same moment): after a reset the old one is not served.
  * A finished cycle's report (`report`) is no read: it takes no turn in the queue.
  */
 
 import { rfc3339OfMillis as rfc3339 } from "../db/time";
-import { stringifyJson } from "../gateway/json";
+import { jsonPieces } from "../gateway/json";
 import { ReadQueue, STAYS, type Gone } from "../http/readQueue";
 import type { Label } from ".";
-import { rangeOf, routesOf, type RoutesWindow } from "./routes";
+import { rangeOf, routesInSteps, type RoutesWindow } from "./routes";
+import { inTurns, joined } from "./steps";
 import type { LedgerRow, LedgerStore, RouteCycle, RouteEntry, SumKey, SumRow, TimeRange } from "./store";
 
 /** The longest window a read takes: one universe, a week. */
@@ -31,6 +34,8 @@ export { MAX_WAITING_READS } from "../http/readQueue";
 /** How many hour windows one statement of the fleet read holds: always this many, so there is one statement text. */
 export const HOURS_PER_STATEMENT = 24;
 const HOUR_MS = 3600 * 1000;
+/** How long a routes answer is served again after it was worked out; its `end` says when that was. */
+export const ROUTES_KEPT_MS = 5000;
 
 export interface Earned {
   readonly income: bigint;
@@ -123,6 +128,16 @@ interface View {
   routeData(range: TimeRange | null): Promise<{ entries: RouteEntry[]; cycles: RouteCycle[] }>;
 }
 
+/** One window's routes answer: under way while `keptAt` is null. */
+interface Shared {
+  /** The agent and ledger it was asked for. */
+  readonly universe: string;
+  /** Whether each of its callers has left. */
+  readonly callers: Gone[];
+  result: Promise<Buffer>;
+  keptAt: number | null;
+}
+
 const orNull = (ms: number | null | undefined): string | null => (ms === null || ms === undefined ? null : rfc3339(ms));
 const total = (rows: readonly SumRow[]): bigint => rows.reduce((sum, r) => sum + r.amount, 0n);
 /** Every row but the differences: those are no ship's, kind's, contract's or cycle's. */
@@ -195,8 +210,9 @@ export class Earnings {
   private readonly queue = new ReadQueue("earnings");
   /** Entries never change, so the first labelled one is asked for only until there is one. */
   private labelledSince: number | null = null;
-  /** The routes read waiting or under way, per window, and whether each of its callers has left. */
-  private readonly shared = new Map<RoutesWindow, { readonly result: Promise<Buffer>; readonly callers: Gone[] }>();
+  private readonly shared = new Map<RoutesWindow, Shared>();
+  /** The look-up of `universe` under way. */
+  private lookingUp: Promise<string> | null = null;
 
   constructor(deps: EarningsDeps) {
     this.deps = deps;
@@ -278,26 +294,51 @@ export class Earnings {
     });
   }
 
-  /** The answer as the JSON text to send, the same bytes for every caller who shares the read. */
+  /** Whose money a read would see now: the agent and its current ledger. */
+  private universe(): Promise<string> {
+    this.lookingUp ??= (async () => {
+      const owner = await this.agent();
+      if (owner === null) return "no agent";
+      const current = (await this.store.ledgersOf(owner.symbol, owner.headquarters)).find((l) => l.endedAt === null);
+      return JSON.stringify([owner.symbol, owner.headquarters, String(current?.id)]);
+    })().finally(() => (this.lookingUp = null));
+    return this.lookingUp;
+  }
+
+  /** The answer as the JSON text to send, the same bytes for every caller it serves. */
   async routes(window: RoutesWindow, gone: Gone = STAYS): Promise<Buffer> {
-    const running = this.shared.get(window);
-    if (running !== undefined) {
-      return this.queue.join(() => {
-        running.callers.push(gone);
-        return running.result;
-      });
+    const universe = await this.universe();
+    const found = this.shared.get(window);
+    if (found?.universe === universe) {
+      if (found.keptAt === null) {
+        return this.queue.join(() => {
+          found.callers.push(gone);
+          return found.result;
+        });
+      }
+      if (this.clock() - found.keptAt < ROUTES_KEPT_MS) return found.result;
     }
-    const callers = [gone];
-    const result = this.read(
-      () => callers.every((left) => left()),
+    const shared: Shared = { universe, callers: [gone], result: Promise.resolve(Buffer.alloc(0)), keptAt: null };
+    this.shared.set(window, shared);
+    shared.result = this.read(
+      () => shared.callers.every((left) => left()),
       async (view) => {
         const data = await view.routeData(rangeOf(window, view.now));
-        const answer = routesOf({ window, now: view.now, countsSince: view.ledger?.countsSince ?? null, labelledSince: view.labelledSince, ...data });
-        return Buffer.from(`${stringifyJson(answer)}\n`);
+        const answer = await routesInSteps({ window, now: view.now, countsSince: view.ledger?.countsSince ?? null, labelledSince: view.labelledSince, ...data });
+        return Buffer.from(`${await inTurns(joined(jsonPieces(answer)))}\n`);
       },
-    ).finally(() => this.shared.delete(window));
-    this.shared.set(window, { result, callers });
-    return result;
+    ).then(
+      (text) => {
+        shared.keptAt = this.clock();
+        return text;
+      },
+      (err: unknown) => {
+        // Not kept: the next caller reads again.
+        if (this.shared.get(window) === shared) this.shared.delete(window);
+        throw err;
+      },
+    );
+    return shared.result;
   }
 
   /**

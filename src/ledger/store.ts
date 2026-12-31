@@ -6,6 +6,7 @@
  * Times are milliseconds since the epoch in the interface and DATETIME(3) in the tables; money and units are bigint, BIGINT.
  */
 
+import { inTurns, mapped } from "./steps";
 import { asText, type Sql, type SqlRow, type SqlValue } from "../db/sql";
 import { fromDatetime, toDatetime } from "../db/time";
 import type { MovementType } from ".";
@@ -291,22 +292,22 @@ export class SqlLedgerStore implements LedgerStore {
 
   async routeEntries(ledgerId: bigint, range: TimeRange | null): Promise<RouteEntry[]> {
     const id = ledgerId.toString();
-    if (range === null) return (await this.sql.execute(`SELECT ${routeColumns("")} FROM ledger_entry WHERE ledger_id = ? AND class = 'work'`, [id])).map(routeEntryOf);
+    if (range === null) return await inTurns(mapped(await this.sql.execute(`SELECT ${routeColumns("")} FROM ledger_entry WHERE ledger_id = ? AND class = 'work'`, [id]), routeEntryOf));
     const [from, to] = [toDatetime(range.from), toDatetime(range.to)];
     // The entries of those cycles by their label, then the entries in the range that have none: each once.
     const text =
       `${CYCLES_OF_A_RANGE} SELECT ${routeColumns("e.")} FROM cycles JOIN ledger_entry e ON e.ledger_id = ? AND e.label_cycle = cycles.c WHERE e.class = 'work'` +
       ` UNION ALL SELECT ${routeColumns("")} FROM ledger_entry WHERE ledger_id = ? AND received_at >= ? AND received_at < ? AND class = 'work' AND label_cycle IS NULL`;
-    return (await this.sql.execute(text, [id, from, to, id, from, to, id, id, from, to])).map(routeEntryOf);
+    return await inTurns(mapped(await this.sql.execute(text, [id, from, to, id, from, to, id, id, from, to]), routeEntryOf));
   }
 
   async routeCycles(ledgerId: bigint, range: TimeRange | null): Promise<RouteCycle[]> {
     const id = ledgerId.toString();
     const columns = "cycle, kind, route_from, route_to, route_good, started_at, finished_at";
-    if (range === null) return (await this.sql.execute(`SELECT ${columns} FROM ledger_cycle WHERE ledger_id = ?`, [id])).map(routeCycleOf);
+    if (range === null) return await inTurns(mapped(await this.sql.execute(`SELECT ${columns} FROM ledger_cycle WHERE ledger_id = ?`, [id]), routeCycleOf));
     const [from, to] = [toDatetime(range.from), toDatetime(range.to)];
     const text = `${CYCLES_OF_A_RANGE} SELECT ${columns} FROM cycles JOIN ledger_cycle f ON f.ledger_id = ? AND f.cycle = cycles.c`;
-    return (await this.sql.execute(text, [id, from, to, id, from, to, id])).map(routeCycleOf);
+    return await inTurns(mapped(await this.sql.execute(text, [id, from, to, id, from, to, id]), routeCycleOf));
   }
 
   async addCycle(ledgerId: bigint, c: RouteCycle): Promise<void> {

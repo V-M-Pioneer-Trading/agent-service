@@ -7,6 +7,7 @@
  */
 
 import { rfc3339OfMillis as rfc3339 } from "../db/time";
+import { atOnce, inTurns, STEP_ITEMS, type Steps } from "./steps";
 import type { RouteCycle, RouteEntry } from "./store";
 
 export type RoutesWindow = "1h" | "6h" | "reset";
@@ -188,7 +189,13 @@ function compare(a: string | null, b: string | null): number {
   return a < b ? -1 : 1;
 }
 
-export function routesOf({ window, now, countsSince, labelledSince, entries, cycles }: RoutesInput): RoutesEarnings {
+export const routesOf = (input: RoutesInput): RoutesEarnings => atOnce(fold(input));
+
+/** The same answer, one step per turn of the event loop: a week's ledger is folded while ship actions run (meta#524). */
+export const routesInSteps = (input: RoutesInput): Promise<RoutesEarnings> => inTurns(fold(input));
+
+function* fold({ window, now, countsSince, labelledSince, entries, cycles }: RoutesInput): Steps<RoutesEarnings> {
+  let seen = 0;
   const range = rangeOf(window, now);
   const start = range === null ? countsSince : range.from;
   const covered = countsSince !== null && start !== null && start >= countsSince;
@@ -200,6 +207,7 @@ export function routesOf({ window, now, countsSince, labelledSince, entries, cyc
 
   const byCycle = new Map<string, RouteEntry[]>();
   for (const e of entries) {
+    if (++seen % STEP_ITEMS === 0) yield;
     if (e.cycle === null) continue;
     const found = byCycle.get(e.cycle);
     if (found === undefined) byCycle.set(e.cycle, [e]);
@@ -234,6 +242,7 @@ export function routesOf({ window, now, countsSince, labelledSince, entries, cyc
 
   const total = emptySums(steps.length);
   for (const e of entries) {
+    if (++seen % STEP_ITEMS === 0) yield;
     if (!inWindow(e.receivedAt)) continue;
     const own = groupOf(e);
     const step = stepOf(e.receivedAt);
@@ -242,6 +251,7 @@ export function routesOf({ window, now, countsSince, labelledSince, entries, cyc
     if (e.sold !== null) own.sold.add(e.sold);
   }
   for (const c of cycles) {
+    if (++seen % STEP_ITEMS === 0) yield;
     if (!inWindow(c.finishedAt)) continue;
     const route = routeFor(c.cycle);
     if (route === null) continue;

@@ -135,7 +135,12 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   report (names `to` before none, then most income, then named last) and never looks at the kind. The rest is `not-named` (per
   kind), `by-hand`, `unattributed`. Rows and total come from one pass over one list, so they add up. Here the rows go to Node
   and are folded there, not summed in SQL (one statement was six times slower on a week, and the rule stays in one place).
-  Callers of one window share the read that waits or runs, so at most three are queued. One who joins counts against
+  A week's ledger is some hundred milliseconds of work on the event loop the ship actions use (meta#524), so its rows are
+  mapped, folded and written to text in steps (`ledger/steps.ts`, `STEP_ITEMS` to a turn), and there is one answer per window:
+  callers share the read that waits or runs, and its bytes are served again for `ROUTES_KEPT_MS` (5 s; `end` says when it was
+  worked out). It is for one agent and one current ledger, looked up through the store's interface on every call (once for all
+  who ask at the same moment), so a reset is never answered from before it. A failed read is not kept.
+  So at most three are queued. One who joins counts against
   `MAX_WAITING_READS` like a waiting read (else 503), and the answer is written to JSON once, inside the read: every caller
   gets those bytes (serialising per caller, back to back, held up the trades for seconds).
   **Finished cycles** (`POST /earnings/cycles`, `fleet:control`, body `startedAt`, the label and route in the same headers): one
