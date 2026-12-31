@@ -11,7 +11,7 @@ import { Copy } from "../copy";
 import { MemoryHistoryStore } from "./memoryHistory";
 import { GatewayClient } from "../gateway/client";
 import { Ledger } from "../ledger";
-import { Earnings, MAX_WAITING_READS } from "../ledger/earnings";
+import { Earnings, MAX_WAITING_READS, ROUTES_KEPT_MS } from "../ledger/earnings";
 import type { EntryType, EntryRow, LedgerStore } from "../ledger/store";
 import { createTestApp, stubCentre } from "./createTestApp";
 import { agent, contract, FakeGame, iso, ship, T0, type Json } from "./fakeGame";
@@ -1438,7 +1438,8 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
           expect(answer.total).toEqual({ income: 100, costs: 0, net: 100, netPerHour: null, stepNet: [100], stepNetPerHour: [null] });
           at(opened + 2 * HOUR);
           await act("sell", 1);
-          at(opened + 2 * HOUR);
+          // The look at the kept answer takes one call of the clock.
+          at(opened + 2 * HOUR - 1);
           expect((await routes("reset")).total?.stepNet).toEqual([1, 100]);
         });
 
@@ -1584,13 +1585,15 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
             expect(served[0]?.headers["content-type"]).toBe("application/json");
             expect(new Set(refused.map((a) => a.headers["retry-after"]))).toEqual(new Set(["1"]));
             expect((await other).status).toBe(200);
-            expect(h.begun.reads).toBe(2);
+            // One look at whose money it is for all of them, and the two reads.
+            expect(h.begun.reads).toBe(3);
           } finally {
             server.close();
           }
           // The places are free again.
+          h.time.now += ROUTES_KEPT_MS;
           await routes("1h");
-          expect(h.begun.reads).toBe(3);
+          expect(h.begun.reads).toBe(5);
         });
 
         it("a shared read still runs when its first caller has left; a failed one is forgotten", async () => {
@@ -1614,10 +1617,12 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
             release();
             await held;
             expect(await stays).toBe(200);
-            expect(h.begun.reads).toBe(2);
+            // One look at whose money it is, the unrouted read and the shared one.
+            expect(h.begun.reads).toBe(3);
           } finally {
             server.close();
           }
+          h.time.now += ROUTES_KEPT_MS;
           h.fail("down");
           expect((await request(h.app).get(`${API}/earnings/routes?window=1h`)).status).toBe(500);
           h.fail(null);
