@@ -15,6 +15,7 @@ import type { CheckedRead, EntryRow, LedgerRow, LedgerStore, NewLedger, PaymentS
 const date = (ms: number): Date => new Date(ms);
 const dateOrNull = (ms: number | null): Date | null => (ms === null ? null : new Date(ms));
 const millisOrNull = (d: Date | null): number | null => (d === null ? null : d.getTime());
+const within = (range: TimeRange, ms: number): boolean => ms >= range.from && ms < range.to;
 const receivedIn = (range: TimeRange): { $gte: Date; $lt: Date } => ({ $gte: date(range.from), $lt: date(range.to) });
 
 const ledgerOf = (d: LedgerDoc): LedgerRow => ({
@@ -99,6 +100,20 @@ const routeCycleOf = (d: CycleDoc): RouteCycle => ({
   finishedAt: d.finishedAt.getTime(),
 });
 
+/**
+ * What the routes read needs of one ledger, as far as this process has read it. Entries and cycles are only ever added, and
+ * their numbers are taken in the transaction that adds them, so they appear in the order of their numbers: asking for the ones
+ * after the last one seen misses none. Filled once, then each read asks only for what is new, so that a week's ledger does
+ * not cross the wire with every read (meta#574). It is never older than the store: every read asks.
+ */
+interface Mirror {
+  readonly ledger: number;
+  readonly entries: RouteEntry[];
+  readonly cycles: RouteCycle[];
+  lastEntry: number;
+  lastCycle: number;
+}
+
 interface Bound {
   readonly db: Db;
   readonly session: ClientSession;
@@ -112,6 +127,7 @@ export class MongoLedgerStore implements LedgerStore {
   constructor(
     private readonly database: LedgerDatabase,
     private readonly bound?: Bound,
+    private readonly mirrors: { current?: Mirror } = {},
   ) {}
 
   private reading<T>(fn: (db: Db, o: InSession) => Promise<T>): Promise<T> {
@@ -130,7 +146,7 @@ export class MongoLedgerStore implements LedgerStore {
 
   private inTransaction<T>(kind: "read" | "write", fn: (tx: LedgerStore) => Promise<T>): Promise<T> {
     if (this.bound !== undefined) return fn(this);
-    return this.database.transaction(kind, (db, session) => fn(new MongoLedgerStore(this.database, { db, session })));
+    return this.database.transaction(kind, (db, session) => fn(new MongoLedgerStore(this.database, { db, session }, this.mirrors)));
   }
 
   transaction<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> {
@@ -171,38 +187,60 @@ export class MongoLedgerStore implements LedgerStore {
     });
   }
 
+  /**
+   * The mirror of one ledger with everything committed by now. It reads outside a transaction, majority only: what is in the
+   * mirror stays there, so it must never be something that could still be taken back.
+   */
+  private caughtUp(ledgerId: number): Promise<Mirror> {
+    return this.database.read(async (db) => {
+      if (this.mirrors.current?.ledger !== ledgerId) this.mirrors.current = { ledger: ledgerId, entries: [], cycles: [], lastEntry: 0, lastCycle: 0 };
+      const mirror = this.mirrors.current;
+      const o = { sort: { _id: 1 }, readConcern: { level: "majority" } } as const;
+      const entries = await db.collection<EntryDoc>(ENTRIES).find({ ledgerId, _id: { $gt: mirror.lastEntry }, class: "work" }, { ...o, projection: ROUTE_FIELDS }).toArray();
+      const added = await inTurns(mapped(entries, routeEntryOf));
+      // Another read may have caught up meanwhile: only what is still new goes in.
+      for (const e of added) {
+        if (e.id <= mirror.lastEntry) continue;
+        mirror.entries.push(e);
+        mirror.lastEntry = e.id;
+      }
+      const cycles = await db.collection<CycleDoc>(CYCLES).find({ ledgerId, _id: { $gt: mirror.lastCycle } }, o).toArray();
+      for (const c of cycles) {
+        if (c._id <= mirror.lastCycle) continue;
+        mirror.cycles.push(routeCycleOf(c));
+        mirror.lastCycle = c._id;
+      }
+      return mirror;
+    });
+  }
+
   /** The cycle labels with a work entry received in the range, or finished in it. */
-  private async cyclesOfRange(db: Db, o: InSession, ledgerId: number, range: TimeRange): Promise<string[]> {
-    const worked = await db
-      .collection<EntryDoc>(ENTRIES)
-      .aggregate<{ _id: string }>([{ $match: { ledgerId, receivedAt: receivedIn(range), class: "work", labelCycle: { $ne: null } } }, { $group: { _id: "$labelCycle" } }], o)
-      .toArray();
-    const finished = await db.collection<CycleDoc>(CYCLES).find({ ledgerId, finishedAt: receivedIn(range) }, { projection: { _id: 0, cycle: 1 }, ...o }).toArray();
-    return [...new Set([...worked.map((c) => c._id), ...finished.map((c) => c.cycle)])];
+  private static cyclesOfRange({ entries, cycles }: Mirror, range: TimeRange): Set<string> {
+    const found = new Set<string>();
+    for (const e of entries) if (e.cycle !== null && within(range, e.receivedAt)) found.add(e.cycle);
+    for (const c of cycles) if (within(range, c.finishedAt)) found.add(c.cycle);
+    return found;
   }
 
-  routeEntries(ledgerId: bigint, range: TimeRange | null): Promise<RouteEntry[]> {
-    const id = Number(ledgerId);
-    return this.reading(async (db, o) => {
-      const find = (filter: Filter<EntryDoc>): Promise<EntryDoc[]> => db.collection<EntryDoc>(ENTRIES).find(filter, { projection: ROUTE_FIELDS, ...o }).toArray();
-      if (range === null) return await inTurns(mapped(await find({ ledgerId: id, class: "work" }), routeEntryOf));
-      // The entries of those cycles by their label, then the entries in the range that have none: each once.
-      const ofCycles = await find({ ledgerId: id, class: "work", labelCycle: { $in: await this.cyclesOfRange(db, o, id, range) } });
-      const unlabelled = await find({ ledgerId: id, class: "work", labelCycle: null, receivedAt: receivedIn(range) });
-      return await inTurns(mapped([...ofCycles, ...unlabelled], routeEntryOf));
-    });
+  async routeEntries(ledgerId: bigint, range: TimeRange | null): Promise<RouteEntry[]> {
+    const mirror = await this.caughtUp(Number(ledgerId));
+    if (range === null) return mirror.entries.slice();
+    // The entries of those cycles, and the entries in the range that have none.
+    const cycles = MongoLedgerStore.cyclesOfRange(mirror, range);
+    return mirror.entries.filter((e) => (e.cycle === null ? within(range, e.receivedAt) : cycles.has(e.cycle)));
   }
 
-  routeCycles(ledgerId: bigint, range: TimeRange | null): Promise<RouteCycle[]> {
-    const id = Number(ledgerId);
-    return this.reading(async (db, o) => {
-      const filter: Filter<CycleDoc> = range === null ? { ledgerId: id } : { ledgerId: id, cycle: { $in: await this.cyclesOfRange(db, o, id, range) } };
-      return await inTurns(mapped(await db.collection<CycleDoc>(CYCLES).find(filter, o).toArray(), routeCycleOf));
-    });
+  async routeCycles(ledgerId: bigint, range: TimeRange | null): Promise<RouteCycle[]> {
+    const mirror = await this.caughtUp(Number(ledgerId));
+    if (range === null) return mirror.cycles.slice();
+    const cycles = MongoLedgerStore.cyclesOfRange(mirror, range);
+    return mirror.cycles.filter((c) => cycles.has(c.cycle));
   }
 
   addCycle(ledgerId: bigint, c: RouteCycle): Promise<void> {
-    return this.writing(async (db, o) => {
+    const add = async (db: Db, o: InSession): Promise<void> => {
+      const cycles = db.collection<CycleDoc>(CYCLES);
+      const key = { ledgerId: Number(ledgerId), cycle: text(c.cycle, 64, "cycle") };
       const doc = {
         kind: text(c.kind, 64, "kind"),
         from: name(c.from, "route_from"),
@@ -211,8 +249,12 @@ export class MongoLedgerStore implements LedgerStore {
         startedAt: date(c.startedAt),
         finishedAt: date(c.finishedAt),
       };
-      await db.collection<CycleDoc>(CYCLES).updateOne({ ledgerId: Number(ledgerId), cycle: text(c.cycle, 64, "cycle") }, { $setOnInsert: doc }, { upsert: true, ...o });
-    });
+      // The first report of a cycle stays.
+      if ((await cycles.findOne(key, { projection: { _id: 1 }, ...o })) !== null) return;
+      await cycles.insertOne({ _id: await this.nextId(db, o, "ledgerCycle"), ...key, ...doc }, o);
+    };
+    // Its number and its row together, or a number could show up after a higher one.
+    return this.bound === undefined ? this.database.transaction("write", (db, session) => add(db, { session })) : add(this.bound.db, { session: this.bound.session });
   }
 
   paymentShips(ledgerId: bigint, range: TimeRange): Promise<PaymentShip[]> {

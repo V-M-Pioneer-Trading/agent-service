@@ -4,11 +4,10 @@
  * its own, dropped before each test.
  */
 
-import net from "node:net";
-import type { MongoClient } from "mongodb";
+import { MongoClient } from "mongodb";
 import request from "supertest";
 import { LedgerDatabase } from "../db/ledgerDatabase";
-import { openMongo } from "../db/mongo";
+import { mongoTarget, openMongo } from "../db/mongo";
 import { Earnings } from "../ledger/earnings";
 import { COUNTERS } from "../db/ledgerCollections";
 import { MongoLedgerStore } from "../ledger/mongoStore";
@@ -18,6 +17,7 @@ import { MongoRankStore } from "../rank/mongoStore";
 import { createTestApp, noGateway } from "../testSupport/createTestApp";
 import { FakeSql } from "../testSupport/fakeSql";
 import { ledgerScenarios } from "../testSupport/ledgerScenarios";
+import { mongoProxy } from "../testSupport/mongoProxy";
 
 const uri = process.env.TEST_MONGODB_URI;
 const DB = "agent-ledger-test";
@@ -127,8 +127,12 @@ const entry = (ledgerId: bigint, movementKey: string, amount = 1n): EntryRow => 
   });
 
   it("books once when the answer of the commit is lost", async () => {
-    const proxy = await lossyProxy(new URL(uri ?? ""));
-    const store = new MongoLedgerStore(connect(proxy.url));
+    const proxy = await mongoProxy(new URL(uri ?? ""));
+    // Uncompressed, so that the proxy can see which command is the commit.
+    const plain = new MongoClient(proxy.url, { ...mongoTarget({ srvHost: "", uri: proxy.url })?.options, compressors: ["none"] });
+    const database = new LedgerDatabase(plain, new FakeSql(), () => undefined, DB);
+    open.push({ db: database, client: plain });
+    const store = new MongoLedgerStore(database);
     const { id } = await store.open(NEW);
     proxy.loseNextCommitAnswer();
     await store.transaction((tx) => tx.add(entry(id, "a"), 1n));
@@ -136,6 +140,25 @@ const entry = (ledgerId: bigint, movementKey: string, amount = 1n): EntryRow => 
     expect(await store.entries(id)).toHaveLength(1);
     await shut();
     await proxy.close();
+  });
+
+  it("shows the routes read what was added since its last one, also by another process", async () => {
+    const store = new MongoLedgerStore(connect());
+    const other = new MongoLedgerStore(connect());
+    const { id } = await store.open(NEW);
+    const keys = async (): Promise<(string | null)[][]> => [
+      (await store.routeEntries(id, null)).map((e) => e.cycle),
+      (await store.routeCycles(id, null)).map((c) => c.cycle),
+    ];
+    const work = (key: string): EntryRow => ({ ...entry(id, key), labelKind: "trade", labelCycle: key });
+    const done = (cycle: string): Parameters<LedgerStore["addCycle"]>[1] => ({ cycle, kind: "trade", from: "X1-A-1", to: "X1-B-2", good: "IRON", startedAt: T0, finishedAt: T0 });
+    await store.add(work("a"), 1n);
+    await store.addCycle(id, done("a"));
+    expect(await keys()).toEqual([["a"], ["a"]]);
+    await other.add(work("b"), 2n);
+    await other.addCycle(id, done("b"));
+    await other.addCycle(id, done("a"));
+    expect(await keys()).toEqual([["a", "b"], ["a", "b"]]);
   });
 
   describe("our rank", () => {
@@ -203,45 +226,3 @@ describe.each([
     quiet.mockRestore();
   }, 40_000);
 });
-
-
-/** A TCP pass-through to the server that can cut the connection instead of passing on the answer of a `commitTransaction`. */
-async function lossyProxy(target: URL): Promise<{ url: string; loseNextCommitAnswer(): void; lost(): number; close(): Promise<void> }> {
-  let armed = false;
-  let lost = 0;
-  const sockets = new Set<net.Socket>();
-  const server = net.createServer((down) => {
-    const up = net.connect(Number(target.port), target.hostname);
-    let cut = false;
-    for (const s of [down, up]) {
-      sockets.add(s);
-      s.on("error", () => undefined);
-      s.on("close", () => { down.destroy(); up.destroy(); });
-    }
-    down.on("data", (bytes) => {
-      if (armed && bytes.includes("commitTransaction")) {
-        armed = false;
-        cut = true;
-      }
-      up.write(bytes);
-    });
-    up.on("data", (bytes) => {
-      // The server has committed: only its answer is lost.
-      if (cut) {
-        lost++;
-        down.destroy();
-      } else down.write(bytes);
-    });
-  });
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  const port = (server.address() as net.AddressInfo).port;
-  return {
-    url: `mongodb://127.0.0.1:${String(port)}/?directConnection=true`,
-    loseNextCommitAnswer: () => { armed = true; },
-    lost: () => lost,
-    close: async () => {
-      for (const s of sockets) s.destroy();
-      await new Promise((done) => server.close(done));
-    },
-  };
-}

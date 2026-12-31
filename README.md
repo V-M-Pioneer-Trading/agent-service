@@ -353,6 +353,11 @@ rank …; all rows match field for field` (later starts: `ledger already copied 
 answer 500, and a booking waits in memory and is made after the copy; a restart meanwhile loses the waiting ones, and the
 next reconcile shows them as a `difference`.
 
+MongoDB's transfer is limited, so reads move little (`ledgerTransfer.integration.test.ts` measures it at 35,000 entries):
+the traffic is zlib-compressed, the sums are made in MongoDB, and the routes read keeps the current ledger's work entries and
+cycles in memory (some tens of MB at most), filled by the first routes read after a start and then asking only for rows it
+has not seen. Every read asks, so nothing it shows is older than the store.
+
 With MongoDB away a booking or a reconcile waits at most 3 s and a read at most 10 s. A booking past that goes on and logs
 `ledger write landed after … ms` or `ledger write failed after … ms`. `/health` stays 200 and adds `"store": "unavailable"`.
 

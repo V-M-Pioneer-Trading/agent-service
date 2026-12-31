@@ -202,7 +202,7 @@ export async function copyLedger(sql: Sql, db: Db, log: (line: string) => void):
   for (const table of TABLES) copied.push(await copyTable(sql, db, table));
   // Numbers go on after the highest one MySQL gave.
   const counters = db.collection<{ _id: CounterName; seq: number }>(COUNTERS);
-  for (const [counter, name] of [["ledger", "ledgers"], ["ledgerEntry", "entries"]] as const) {
+  for (const [counter, name] of [["ledger", "ledgers"], ["ledgerEntry", "entries"], ["ledgerCycle", "cycles"]] as const) {
     await counters.updateOne({ _id: counter }, { $max: { seq: copied.find((c) => c.name === name)?.lastId ?? 0 } }, { upsert: true });
   }
   const done = summary(copied);

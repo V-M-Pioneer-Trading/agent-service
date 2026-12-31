@@ -203,6 +203,11 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   its outcome. `transaction` is for writes (it stands in the writers' line), `snapshot` for reads. A transaction's function
   may run again. Entry and ledger ids are numbers from `counters`, taken in the same transaction, and go on from MySQL's
   highest. `SqlLedgerStore` and `SqlRankStore` are no longer used by the service; they go with MySQL.
+  **What a read moves is limited** (the cluster caps its transfer): the client compresses (zlib), sums are aggregations, and
+  `routeEntries`/`routeCycles` answer from an in-process mirror of the current ledger that asks for `_id` after the last one
+  seen. That is sound only because entries and cycles are never changed or deleted and take their numbers inside the
+  transaction that adds them; keep both true. Never a cache that answers without asking. A read that would move rows with
+  the ledger's size needs a bound in `ledgerTransfer.integration.test.ts`.
 * **The server** is `http.createServer` with `connectionsCheckingInterval: 1000` (Node's default of 30 s
   makes the 10 s header timeout 10 to 40 s) and `headersTimeout`/`requestTimeout`; an answer that leaves the
   request body unread closes the connection (`closeWhenBodyUnread`: no listener on the socket, which would
@@ -372,7 +377,7 @@ Changing any of these breaks a known consumer.
 | Connections | `connections.test.ts` | real sockets |
 | Real MySQL | `mysql.integration.test.ts`, `copy.integration.test.ts` | run when `TEST_MYSQL_HOST` is set (`TEST_MYSQL_PORT` too) |
 | The history | `history.integration.test.ts` (MongoDB, `TEST_MONGODB_URI`; the copy also needs MySQL), `mongoUnavailable.test.ts`, `columns.test.ts` | the same scenarios against the memory store and MongoDB |
-| The money ledger, rank and earnings per route | `ledger.test.ts` (memory store), `earnings.test.ts` (the fleet read's statement text, the earnings routes in the spec), `ledgerMongo.integration.test.ts` (MongoDB), `ledger.integration.test.ts` (MySQL, database `<TEST_MYSQL_DATABASE>-ledger`; goes with MySQL), `ledgerCopy.integration.test.ts` (both): the same scenarios, `testSupport/ledgerScenarios.ts` | supertest, `fakeGame.ts`, entries read through the ledger store |
+| The money ledger, rank and earnings per route | `ledger.test.ts` (memory store), `earnings.test.ts` (the fleet read's statement text, the earnings routes in the spec), `ledgerMongo.integration.test.ts` (MongoDB), `ledgerTransfer.integration.test.ts` (MongoDB: bytes on the wire per read), `ledger.integration.test.ts` (MySQL, database `<TEST_MYSQL_DATABASE>-ledger`; goes with MySQL), `ledgerCopy.integration.test.ts` (both): the same scenarios, `testSupport/ledgerScenarios.ts` | supertest, `fakeGame.ts`, entries read through the ledger store |
 | The stored copy | `copy.test.ts` (memory store), `copy.integration.test.ts` (MySQL): the same scenarios, `testSupport/copyScenarios.ts` | supertest, `testSupport/fakeGame.ts` (a counting fake st-gateway), a fake clock |
 | Tooling | `dependencies.test.ts`, `runContract.test.ts` | the dependency checker and the contract judge, pure |
 | Black box | `contract/`, via `scripts/run-contract.cjs` | the built image or process, MySQL, stubs it plays itself |

@@ -7,10 +7,10 @@ export const LEDGERS = "ledgers";
 export const ENTRIES = "ledgerEntries";
 export const CYCLES = "ledgerCycles";
 export const RANK = "rank";
-/** The last number given to a ledger and to an entry, taken in the transaction that adds one. */
+/** The last number given to a ledger, an entry and a cycle, taken in the transaction that adds one. */
 export const COUNTERS = "counters";
 
-export type CounterName = "ledger" | "ledgerEntry";
+export type CounterName = "ledger" | "ledgerEntry" | "ledgerCycle";
 
 /** A ledger as kept. Ids are numbers, money int64, times dates (milliseconds, UTC). */
 export interface LedgerDoc extends Omit<LedgerRow, "id" | "countsSince" | "openerGameTime" | "checkedSentAt" | "checkedReceivedAt" | "endedAt"> {
@@ -30,7 +30,9 @@ export interface EntryDoc extends Omit<EntryRow, "ledgerId" | "occurredAt" | "re
   readonly receivedAt: Date;
 }
 
+/** `_id` is the cycle's place in the order the cycles were added. */
 export interface CycleDoc {
+  readonly _id: number;
   readonly ledgerId: number;
   readonly cycle: string;
   readonly kind: string;
@@ -59,6 +61,8 @@ export async function createLedgerIndexes(db: Db): Promise<void> {
     { key: { ledgerId: 1, movementKey: 1 }, unique: true },
     { key: { ledgerId: 1, receivedAt: 1 } },
     { key: { ledgerId: 1, labelCycle: 1 } },
+    // What the routes read asks for: the ones it has not seen.
+    { key: { ledgerId: 1, _id: 1 } },
   ]);
-  await db.collection(CYCLES).createIndexes([{ key: { ledgerId: 1, cycle: 1 }, unique: true }]);
+  await db.collection(CYCLES).createIndexes([{ key: { ledgerId: 1, cycle: 1 }, unique: true }, { key: { ledgerId: 1, _id: 1 } }]);
 }

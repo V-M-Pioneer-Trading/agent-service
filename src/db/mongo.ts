@@ -34,6 +34,8 @@ const LIMITS: MongoClientOptions = {
   socketTimeoutMS: SOCKET_TIMEOUT_MS,
   waitQueueTimeoutMS: SELECTION_TIMEOUT_MS,
   maxPoolSize: MAX_POOL_SIZE,
+  // The cluster limits its transfer, and what crosses the wire repeats itself (meta#574). zlib is Node's own.
+  compressors: ["zlib"],
   appName: "agent-service",
   // Money is int64: a BSON long goes in from a bigint and comes back as one, never through a double.
   useBigInt64: true,
