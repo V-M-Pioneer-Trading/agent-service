@@ -362,8 +362,8 @@ One entry for every movement of credits (`src/ledger/`, meta#474), written from 
 purchases, contract payments on accept and on fulfil, fuel (refuel and the antimatter of a jump), repair, scrap, mounts,
 modules, ship purchases and the chart reward. It asks SpaceTraders nothing. An entry says when, which ship, where, what (good,
 part or ship type, units), the signed amount, the credits after, and the contract. Its class is **work** (sale, cargo
-purchase, contract payment, fuel, chart) or **investment** (ship, mount, module, repair, scrap, and a trade of a `MOUNT_*` or
-`MODULE_*` good). An amount of 0 makes no entry.
+purchase, contract payment, fuel, chart) or **investment** (ship, mount, module, repair, scrap, a trade of a `MOUNT_*` or
+`MODULE_*` good, and a cargo purchase labelled with the kind `construction`, meta#589). An amount of 0 makes no entry.
 
 A ledger belongs to one agent symbol and headquarters; an answer without both makes no entry. The first movement opens it:
 the balance before that movement is the opening balance, and `counts_since` is when its answer was received. An answer from
@@ -378,7 +378,8 @@ and optionally `X-Work-Contract`, and the route of the work in `X-Work-From`, `X
 optional on its own, only with kind and cycle): on `/ships/purchase`, `/ships/{s}/purchase`, `/ships/{s}/sell`, `/contracts/{id}/accept`,
 `/contracts/{id}/fulfill`, and `/copy/apply` (how fleet-service's actions carry it). Each is 1 to 64 printable ASCII
 characters (0x20-0x7E), sent once; HTTP strips spaces at the ends. Anything else is a `400` before the game is asked. The
-strings are stored as sent, never interpreted and never passed to st-gateway. No label means the action was made by hand.
+strings are stored as sent and never passed to st-gateway. One of them is read: a cargo purchase with the kind `construction`
+is booked as an investment; sales, fuel and every other kind are not affected. No label means the action was made by hand.
 The CORS headers do not allow them, so a browser on another origin cannot send a label.
 
 **Against the game.** Each reconcile compares the ledger with the credits it read. A gap (a lost answer, a failed write, a

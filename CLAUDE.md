@@ -113,7 +113,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   that does not contain the ledger's opening movement is not compared.
 * **Earnings** (`ledger/earnings.ts`, meta#475, meta#492): six public reads under `/earnings`, stored data only. Only the current ledger is
   read (the stored agent's, not ended). Terms: a window is **covered** when that ledger counted from its start; uncovered money
-  with no entry is null, not 0. Earnings are class `work`; `investment` stands beside them. **Unattributed** is unlabelled work from
+  with no entry is null, not 0. Earnings are class `work`; `investment` stands beside them (the class is set when the entry is written, `classOf` in `ledger/index.ts`; the one thing read from a label is the kind `construction`, which makes a cargo purchase an investment, meta#589). **Unattributed** is unlabelled work from
   before the first labelled entry in any ledger (`labelledSince`), `byHand` from it on. **Unexplained** is the sum of the
   `difference` entries (summed, never counted), in the fleet read only. A contract's `spent` and `net` are null unless its accept
   is in the ledger and labelled and its fulfil, if any, is labelled too (`spendingKnown`, the one place); hand purchases inside a

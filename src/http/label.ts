@@ -2,8 +2,8 @@
  * @file The work label (meta#474): what a caller says an action was for, in the headers `X-Work-Kind`, `X-Work-Cycle` and
  * optionally `X-Work-Contract`, and the route of that work (meta#492) in `X-Work-From`, `X-Work-To` and `X-Work-Good`, each
  * optional on its own. Headers and not body members: the accept and fulfil routes read no body. Each is 1 to 64 printable
- * ASCII characters (0x20-0x7E), sent once; HTTP itself strips spaces at the ends. Stored as sent, never interpreted and
- * never passed to st-gateway.
+ * ASCII characters (0x20-0x7E), sent once; HTTP itself strips spaces at the ends. Stored as sent and never passed to
+ * st-gateway. One thing is read from them: the kind `construction` makes a cargo purchase an investment (meta#589).
  */
 
 import type { IncomingMessage } from "node:http";

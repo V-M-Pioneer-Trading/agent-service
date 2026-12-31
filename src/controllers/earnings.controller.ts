@@ -30,7 +30,7 @@ const cycleReportSchema = struct({ startedAt: time });
  * null when there is no entry and the window is not covered: unknown, not 0. Not covered with entries is the sum of what is there.
  *
  * `income` and `costs` (0 or less) add up to `net`: sales, contract payments and chart rewards minus cargo purchases and fuel.
- * `investment` is beside them, signed: ships, repair, mounts, modules, scrap money back. `unexplained` is the signed sum of the
+ * `investment` is beside them, signed: ships, repair, mounts, modules, cargo bought for construction, scrap money back. `unexplained` is the signed sum of the
  * differences found against the game. `byHandNet` is unlabelled money from `labelledSince` (the first labelled entry) on,
  * `unattributedNet` unlabelled money before it, which is not told apart.
  */
