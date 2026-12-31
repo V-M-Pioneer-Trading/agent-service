@@ -6,6 +6,7 @@
  * Times are milliseconds since the epoch in the interface and DATETIME(3) in the tables; money and units are bigint, BIGINT.
  */
 
+import { inTurns, mapped } from "./steps";
 import { asText, type Sql, type SqlRow, type SqlValue } from "../db/sql";
 import { fromDatetime, toDatetime } from "../db/time";
 import type { MovementType } from ".";
@@ -120,6 +121,15 @@ export interface RouteEntry {
   readonly good: string | null;
 }
 
+/** A contract payment with no ship of its own, and one ship with an entry under its cycle label. */
+export interface PaymentShip {
+  /** The payment entry's place in the order the entries were added. */
+  readonly id: number;
+  readonly type: EntryType;
+  readonly amount: bigint;
+  readonly shipSymbol: string;
+}
+
 /** A finished work cycle, as it was reported. */
 export interface RouteCycle {
   readonly cycle: string;
@@ -143,6 +153,11 @@ export interface LedgerStore {
   addCycle(ledgerId: bigint, cycle: RouteCycle): Promise<void>;
   /** The sums of one ledger's entries, one row per window, key, type, class and who that has any. */
   sums(query: SumQuery): Promise<SumRow[]>;
+  /**
+   * The contract payments received in `range`, one row per ship with an entry under the payment's cycle label (whenever
+   * received, in the same ledger): none without a label or such a ship, several when several ships share the label.
+   */
+  paymentShips(ledgerId: bigint, range: TimeRange): Promise<PaymentShip[]>;
   /** When the labelled entry added first, in any ledger, was received; null while there is none. */
   firstLabelledAt(): Promise<number | null>;
   /** Every ledger, oldest first. */
@@ -291,22 +306,22 @@ export class SqlLedgerStore implements LedgerStore {
 
   async routeEntries(ledgerId: bigint, range: TimeRange | null): Promise<RouteEntry[]> {
     const id = ledgerId.toString();
-    if (range === null) return (await this.sql.execute(`SELECT ${routeColumns("")} FROM ledger_entry WHERE ledger_id = ? AND class = 'work'`, [id])).map(routeEntryOf);
+    if (range === null) return await inTurns(mapped(await this.sql.execute(`SELECT ${routeColumns("")} FROM ledger_entry WHERE ledger_id = ? AND class = 'work'`, [id]), routeEntryOf));
     const [from, to] = [toDatetime(range.from), toDatetime(range.to)];
     // The entries of those cycles by their label, then the entries in the range that have none: each once.
     const text =
       `${CYCLES_OF_A_RANGE} SELECT ${routeColumns("e.")} FROM cycles JOIN ledger_entry e ON e.ledger_id = ? AND e.label_cycle = cycles.c WHERE e.class = 'work'` +
       ` UNION ALL SELECT ${routeColumns("")} FROM ledger_entry WHERE ledger_id = ? AND received_at >= ? AND received_at < ? AND class = 'work' AND label_cycle IS NULL`;
-    return (await this.sql.execute(text, [id, from, to, id, from, to, id, id, from, to])).map(routeEntryOf);
+    return await inTurns(mapped(await this.sql.execute(text, [id, from, to, id, from, to, id, id, from, to]), routeEntryOf));
   }
 
   async routeCycles(ledgerId: bigint, range: TimeRange | null): Promise<RouteCycle[]> {
     const id = ledgerId.toString();
     const columns = "cycle, kind, route_from, route_to, route_good, started_at, finished_at";
-    if (range === null) return (await this.sql.execute(`SELECT ${columns} FROM ledger_cycle WHERE ledger_id = ?`, [id])).map(routeCycleOf);
+    if (range === null) return await inTurns(mapped(await this.sql.execute(`SELECT ${columns} FROM ledger_cycle WHERE ledger_id = ?`, [id]), routeCycleOf));
     const [from, to] = [toDatetime(range.from), toDatetime(range.to)];
     const text = `${CYCLES_OF_A_RANGE} SELECT ${columns} FROM cycles JOIN ledger_cycle f ON f.ledger_id = ? AND f.cycle = cycles.c`;
-    return (await this.sql.execute(text, [id, from, to, id, from, to, id])).map(routeCycleOf);
+    return await inTurns(mapped(await this.sql.execute(text, [id, from, to, id, from, to, id]), routeCycleOf));
   }
 
   async addCycle(ledgerId: bigint, c: RouteCycle): Promise<void> {
@@ -314,6 +329,19 @@ export class SqlLedgerStore implements LedgerStore {
       "INSERT INTO ledger_cycle (ledger_id, cycle, kind, route_from, route_to, route_good, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE id = id",
       [ledgerId.toString(), c.cycle, c.kind, c.from, c.to, c.good, toDatetime(c.startedAt), toDatetime(c.finishedAt)],
     );
+  }
+
+  async paymentShips(ledgerId: bigint, range: TimeRange): Promise<PaymentShip[]> {
+    // A label that is NULL joins nothing.
+    const text =
+      "SELECT DISTINCT p.id, p.type, p.amount, s.ship_symbol FROM ledger_entry p JOIN ledger_entry s ON s.ledger_id = p.ledger_id AND s.label_cycle = p.label_cycle" +
+      " WHERE p.ledger_id = ? AND p.received_at >= ? AND p.received_at < ? AND p.type IN ('contract_accept', 'contract_fulfil') AND p.ship_symbol IS NULL AND s.ship_symbol IS NOT NULL";
+    return (await this.sql.execute(text, [ledgerId.toString(), toDatetime(range.from), toDatetime(range.to)])).map((r) => ({
+      id: Number(r[0]),
+      type: asText(r[1]) as EntryType,
+      amount: big(r[2]),
+      shipSymbol: asText(r[3]),
+    }));
   }
 
   async firstLabelledAt(): Promise<number | null> {

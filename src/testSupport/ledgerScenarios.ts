@@ -8,14 +8,13 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import request from "supertest";
 import { Copy } from "../copy";
-import { HistoryStore } from "../db/history";
+import { MemoryHistoryStore } from "./memoryHistory";
 import { GatewayClient } from "../gateway/client";
 import { Ledger } from "../ledger";
-import { Earnings, MAX_WAITING_READS } from "../ledger/earnings";
+import { Earnings, MAX_WAITING_READS, ROUTES_KEPT_MS } from "../ledger/earnings";
 import type { EntryType, EntryRow, LedgerStore } from "../ledger/store";
 import { createTestApp, stubCentre } from "./createTestApp";
 import { agent, contract, FakeGame, iso, ship, T0, type Json } from "./fakeGame";
-import { FakeSql } from "./fakeSql";
 import { MemoryCopyStore } from "./memoryCopyStore";
 
 export interface LedgerHandle {
@@ -55,7 +54,7 @@ async function harness(make: () => Promise<LedgerHandle>) {
   };
   const earnings = new Earnings({ store, agent: owner, clock });
   const centre = stubCentre(WRITER);
-  const app = createTestApp({ gateway, copy, earnings, history: new HistoryStore(new FakeSql()), errorLog: () => undefined }, centre).app;
+  const app = createTestApp({ gateway, copy, earnings, history: new MemoryHistoryStore(), errorLog: () => undefined }, centre).app;
   type Headers = Record<string, string>;
   const post = (path: string, body?: string, headers: Headers = {}) => {
     const r = request(app).post(`${API}${path}`).set("Authorization", SESSION).set("Content-Type", "application/json").set(headers);
@@ -1053,7 +1052,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
       describe("per ship and per kind", () => {
         const mixed = async (): Promise<void> => {
           await act("sell", 10);
-          await contracted("accept", "C-1", contractWork("C-1"));
+          await contracted("accept", "C-1", { ...contractWork("C-1"), "X-Work-Cycle": "accept-C-1" });
           await act("sell", 500, AUTO, "S-2");
           await act("purchase", 40, contractWork("C-1"));
           await act("refuel", 5, undefined, "S-2");
@@ -1103,6 +1102,55 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
           await act("sell", 1, { "X-Work-Kind": "Run-a", "X-Work-Cycle": "1" });
           await act("sell", 2, { "X-Work-Kind": "run-A", "X-Work-Cycle": "1" });
           expect(((await read("/kinds")).kinds as { kind: string; money: Money }[]).map((k) => [k.kind, k.money.net])).toEqual([["Run-a", 1], ["run-A", 2]]);
+        });
+      });
+
+      describe("per ship: a contract payment of a labelled cycle (meta#503)", () => {
+        const cycleOf = (cycle: string) => ({ "X-Work-Kind": "contract", "X-Work-Cycle": cycle, "X-Work-Contract": "C-1" });
+
+        it("counts for the ship of that cycle; the accept, which no ship has a part in, stays with no ship", async () => {
+          await contracted("accept", "C-1", cycleOf("accept-C-1"));
+          await act("purchase", 300, cycleOf("trip-1"), "S-1");
+          await act("purchase", 400, cycleOf("trip-2"), "S-2");
+          await act("refuel", 5, cycleOf("trip-2"), "S-2");
+          await contracted("fulfill", "C-1", cycleOf("trip-2"));
+          expect(await read("/ships")).toMatchObject({
+            ships: [
+              { shipSymbol: "S-1", money: split({ costs: -300, net: -300 }) },
+              { shipSymbol: "S-2", money: split({ income: 1000, costs: -405, net: 595 }) },
+            ],
+            noShip: split({ income: 100, net: 100 }),
+          });
+          expect((await fleet(6)).total.money).toMatchObject({ income: 1100, costs: -705, net: 395 });
+          expect((await read("/cycle?cycle=trip-2")).money).toEqual(earned({ income: 1000, costs: -405, net: 595 }));
+        });
+
+        it("counts when the ship's part of the cycle is older than the window", async () => {
+          await act("purchase", 300, cycleOf("trip-1"));
+          h.time.now += 7 * HOUR;
+          await contracted("fulfill", "C-1", cycleOf("trip-1"));
+          expect(await read("/ships")).toMatchObject({ covered: true, ships: [{ shipSymbol: "S-1", money: split({ income: 1000, net: 1000 }) }], noShip: split() });
+        });
+
+        it("stays with no ship without a certain one: no label, a cycle without a ship, a cycle of two ships", async () => {
+          await act("purchase", 1, cycleOf("shared"), "S-1");
+          await act("purchase", 2, cycleOf("shared"), "S-2");
+          await contracted("fulfill", "C-1", cycleOf("shared"));
+          await contracted("fulfill", "C-2", cycleOf("empty"));
+          await contracted("fulfill", "C-3");
+          expect(await read("/ships")).toMatchObject({
+            ships: [
+              { shipSymbol: "S-1", money: split({ costs: -1, net: -1 }) },
+              { shipSymbol: "S-2", money: split({ costs: -2, net: -2 }) },
+            ],
+            noShip: split({ income: 3000, net: 3000, byHandNet: 1000 }),
+          });
+        });
+
+        it("leaves no ship null where nothing else is in a window that is not covered", async () => {
+          await act("purchase", 300, cycleOf("trip-1"));
+          await contracted("fulfill", "C-1", cycleOf("trip-1"));
+          expect(await read("/ships")).toMatchObject({ covered: false, ships: [{ shipSymbol: "S-1", money: split({ income: 1000, costs: -300, net: 700 }) }], noShip: null });
         });
       });
 
@@ -1478,7 +1526,8 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
           expect(answer.total).toEqual({ income: 100, costs: 0, net: 100, netPerHour: null, stepNet: [100], stepNetPerHour: [null] });
           at(opened + 2 * HOUR);
           await act("sell", 1);
-          at(opened + 2 * HOUR);
+          // The look at the kept answer takes one call of the clock.
+          at(opened + 2 * HOUR - 1);
           expect((await routes("reset")).total?.stepNet).toEqual([1, 100]);
         });
 
@@ -1624,13 +1673,15 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
             expect(served[0]?.headers["content-type"]).toBe("application/json");
             expect(new Set(refused.map((a) => a.headers["retry-after"]))).toEqual(new Set(["1"]));
             expect((await other).status).toBe(200);
-            expect(h.begun.reads).toBe(2);
+            // One look at whose money it is for all of them, and the two reads.
+            expect(h.begun.reads).toBe(3);
           } finally {
             server.close();
           }
           // The places are free again.
+          h.time.now += ROUTES_KEPT_MS;
           await routes("1h");
-          expect(h.begun.reads).toBe(3);
+          expect(h.begun.reads).toBe(5);
         });
 
         it("a shared read still runs when its first caller has left; a failed one is forgotten", async () => {
@@ -1654,10 +1705,12 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
             release();
             await held;
             expect(await stays).toBe(200);
-            expect(h.begun.reads).toBe(2);
+            // One look at whose money it is, the unrouted read and the shared one.
+            expect(h.begun.reads).toBe(3);
           } finally {
             server.close();
           }
+          h.time.now += ROUTES_KEPT_MS;
           h.fail("down");
           expect((await request(h.app).get(`${API}/earnings/routes?window=1h`)).status).toBe(500);
           h.fail(null);

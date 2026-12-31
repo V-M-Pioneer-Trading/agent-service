@@ -2,12 +2,11 @@ import type { Server } from "node:http";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import request from "supertest";
-import { HistoryStore } from "../db/history";
 import { GatewayClient } from "../gateway/client";
 import { MAX_WAITING_READS } from "../http/readQueue";
 import { createTestApp, stubCentre } from "../testSupport/createTestApp";
 import { agent, FakeGame } from "../testSupport/fakeGame";
-import { FakeSql } from "../testSupport/fakeSql";
+import { MemoryHistoryStore } from "../testSupport/memoryHistory";
 
 // GET /transactions has the same limit as the earnings reads (meta#517).
 const ROUTE = "/api/agent/v1/transactions";
@@ -26,14 +25,14 @@ function held() {
     });
   };
   hold();
-  const sql = new FakeSql().on(/FROM transactions/, (async () => {
+  const history = new MemoryHistoryStore(async (call) => {
+    if (call.op !== "listTransactions") return;
     state.queries++;
     await gate;
     if (state.failure !== null) throw state.failure;
-    return [];
-  }) as never);
+  });
   const game = new FakeGame();
-  return { state, sql, game, hold, release: (): void => { release(); } };
+  return { state, history, game, hold, release: (): void => { release(); } };
 }
 
 /** Listening, with a count of the requests that have reached it. */
@@ -58,7 +57,7 @@ describe("the limit of GET /transactions", () => {
   beforeEach(async () => {
     h = held();
     const url = await h.game.listen();
-    const { app } = createTestApp({ history: new HistoryStore(h.sql), gateway: new GatewayClient(`${url}/proxy`) }, stubCentre(WRITER));
+    const { app } = createTestApp({ history: h.history, gateway: new GatewayClient(`${url}/proxy`) }, stubCentre(WRITER));
     ({ server, arrived } = await listen(app));
   });
   afterEach(async () => {
@@ -88,7 +87,7 @@ describe("the limit of GET /transactions", () => {
     h.game.script["POST /proxy/my/ships/S-1/sell"] = JSON.stringify({ data: { agent: agent("MINE", 1100), transaction: { shipSymbol: "S-1", waypointSymbol: "W", tradeSymbol: "IRON", type: "SELL", units: 1, pricePerUnit: 100, totalPrice: 100, timestamp: "2026-12-13T12:00:00Z" } } });
     const sale = await request(server).post("/api/agent/v1/ships/S-1/sell").set("Authorization", "Bearer t").send('{"symbol":"IRON","units":1}');
     expect(sale.status).toBe(200);
-    expect(h.sql.statements().filter((s) => s.startsWith("INSERT INTO transactions"))).toHaveLength(1);
+    expect(h.history.transactions).toHaveLength(1);
     h.release();
     await Promise.all(reads);
   });

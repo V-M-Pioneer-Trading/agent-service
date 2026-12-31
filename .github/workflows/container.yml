@@ -113,10 +113,22 @@ jobs:
           # untracked, which git diff would let through.
           test -z "$(git status --porcelain -- openapi.json)" || { git diff -- openapi.json; echo "::error file=openapi.json::openapi.json is out of date. Run 'npm run openapi' and commit the result."; exit 1; }
 
+      # A step, not a service container: the replica set needs a mongod argument, which a service cannot take.
+      - name: Start MongoDB as a one-node replica set
+        run: |
+          docker run -d --name mongo -p 27017:27017 mongo:8.0 --replSet rs0
+          for _ in $(seq 60); do
+            docker exec mongo mongosh --quiet --eval 'try { rs.status() } catch { rs.initiate({_id: "rs0", members: [{_id: 0, host: "localhost:27017"}]}) }; if (!db.hello().isWritablePrimary) quit(1)' && exit 0
+            sleep 2
+          done
+          docker logs mongo | tail -20
+          exit 1
+
       - run: npm test
         env:
           TEST_MYSQL_HOST: 127.0.0.1
           TEST_MYSQL_PORT: "3306"
+          TEST_MONGODB_URI: mongodb://127.0.0.1:27017/?directConnection=true
 
   # The black-box HTTP contract suite (contract/) against the image this
   # repository builds: the whole of it, nothing skipped (contract-skip.txt is
@@ -162,6 +174,17 @@ jobs:
         working-directory: contract
         run: npm run typecheck
 
+      # A step, not a service container: the replica set needs a mongod argument, which a service cannot take.
+      - name: Start MongoDB as a one-node replica set
+        run: |
+          docker run -d --name mongo -p 27017:27017 mongo:8.0 --replSet rs0
+          for _ in $(seq 60); do
+            docker exec mongo mongosh --quiet --eval 'try { rs.status() } catch { rs.initiate({_id: "rs0", members: [{_id: 0, host: "localhost:27017"}]}) }; if (!db.hello().isWritablePrimary) quit(1)' && exit 0
+            sleep 2
+          done
+          docker logs mongo | tail -20
+          exit 1
+
       - name: Run the contract suite against the image
         env:
           CONTRACT_IMAGE: agent-service:contract
@@ -170,6 +193,7 @@ jobs:
           CONTRACT_MYSQL_USER: root
           CONTRACT_MYSQL_PASSWORD: example
           CONTRACT_MYSQL_DATABASE: vnm-agent-db
+          CONTRACT_MONGODB_URI: mongodb://host.docker.internal:27017/?directConnection=true
         run: node scripts/run-contract.cjs
 
       # The service's own log, for a run that failed. The suite writes it on the

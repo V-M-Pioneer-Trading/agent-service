@@ -52,7 +52,10 @@ export class EarningsController extends Controller {
 
   /**
    * Per ship over a window: every ship with an entry in it. A ship that is not listed earned 0 when the window is `covered`, else it
-   * is unknown. `noShip` is what belongs to no ship (contract payments).
+   * is unknown. A contract payment (accept, fulfil) counts, whole, for the ship that has the ledger's ship entries under the
+   * payment's work cycle label; a ship listed for one may have no other entry in the window. `noShip` is what belongs to no ship:
+   * a payment without a label, or whose cycle has no ship entry or entries of several ships (an accept, sent before a ship has
+   * the contract).
    * @isInt _hours
    * @param _hours 1 to 168 (default 6)
    */
@@ -91,7 +94,8 @@ export class EarningsController extends Controller {
    * Earnings per route over a window: `1h` (steps of 5 min), `6h` (30 min) or `reset`, every entry of the current ledger
    * (1 h, the oldest step shorter). A route is kind, from, to and good as the work label named them; a cycle's entries are all
    * in one route. `not-named` (per kind), `by-hand` and `unattributed` hold the rest, so the rows' `net` adds up to the total's.
-   * `netPerHour` is over the counted time. Callers of one window share one read, and count against the limit of 20 waiting.
+   * `netPerHour` is over the counted time. One answer per window is worked out and served again for 5 seconds (`end` says when
+   * it was worked out; a new agent or ledger is read at once). Callers of one read share it, and count against the limit of 20 waiting.
    * @param _window `1h`, `6h` or `reset`
    */
   @Tags("earnings")

@@ -16,13 +16,13 @@ code pass.
 | Install | `npm ci --ignore-scripts` (never plain `npm ci`, never `npm install` in CI) |
 | Typecheck / build / test | `npm run typecheck` / `npm run build` / `npm test` |
 | Lint | `npm run lint` (`eslint . --max-warnings 0`, the shared `@v-m-pioneer-trading/eslint-config`, meta#105; a step of the `test` job after the typecheck). No baseline: fix the code, or add an `eslint-disable-next-line <rule> -- <why>` that says why (a disable with no reason, or one that disables nothing, is itself an error). `contract/` and `src/generated/` are not linted. A script that uses `require()` is named `.cjs` (with a `.d.cts` for the tests that import it), not disabled |
-| Real-MySQL integration test | `TEST_MYSQL_HOST=127.0.0.1 npm test` (CI does; `docker compose up -d mysql` locally) |
+| Integration tests | `TEST_MYSQL_HOST=127.0.0.1 TEST_MONGODB_URI='mongodb://127.0.0.1:27017/?directConnection=true' npm test` (CI does; `docker compose up -d mysql mongo` locally; the MongoDB tests drop database `agent`) |
 | Regenerate the OpenAPI spec | `npm run openapi` (CI fails on drift in `openapi.json`) |
 | Dependency allowlist | `npm run check:deps`; a new direct dependency needs a line in `allowed-dependencies.txt` |
-| Contract suite against this build | `npm run build`, then `node scripts/run-contract.cjs` (runs `contract/` unchanged with `CONTRACT_COMMAND`; set `CONTRACT_IMAGE` to use an image). Needs a MySQL: `CONTRACT_MYSQL_*` as in `contract/README.md`, and a fresh database |
+| Contract suite against this build | `npm run build`, then `node scripts/run-contract.cjs` (runs `contract/` unchanged with `CONTRACT_COMMAND`; set `CONTRACT_IMAGE` to use an image). Needs a MySQL and a MongoDB: `CONTRACT_MYSQL_*` and `CONTRACT_MONGODB_URI` as in `contract/README.md`, and a fresh database |
 | Production probe | `node scripts/cutover-probe.mjs --dry-run` lists the checks; a real run needs `OPERATOR_TOKEN` (see the script header). Prints status codes and member names only, never a token. `cutoverProbe.test.ts` runs it against a stub |
 | Run locally | `PORT=8080 AUTH_INTROSPECTION_URL=http://localhost:8082/auth/v1/introspect AUTH_INTROSPECTION_SECRET=local-dev-introspection-secret npm start` (after `npm run build`) |
-| Start MySQL only | `docker compose up -d mysql` |
+| Start the stores only | `docker compose up -d mysql mongo` |
 
 CI is `.github/workflows/container.yml`. Required checks on `main` (enforce_admins on):
 `test`, `image`, `contract`. A job must keep exactly those names. The deploy job (`docker`)
@@ -73,7 +73,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   Authorization, and a hop from https to http never carries it. Times follow Go 1.25's lenient
   `time.Parse` (see `decode.ts`); an offset of a day or more is read but unencodable, and the answer is
   200 with an empty body (`UnencodableTime`). Known redirect deviations are listed in the contract README.
-* **The game is read only by `POST /copy/reconcile`** (`getMyAgent`, `getMyShipsPage`, `getMyContractsPage`). The six live read
+* **The copy reads the game only in a reconcile** (`getMyAgent`, `getMyShipsPage`, `getMyContractsPage`). The six live read
   routes (`current-agent`, `agent`, `ships`, `ships/{s}`, `contracts`, `contracts/{id}`) were retired in meta#306: they are 404 like any
   unrouted path. Never add a route that reads the game for a caller; readers read `/copy/...`.
 * **The stored copy** (`src/copy/`, meta#297): game data kept on our side, read through `GET /copy/...` (never a call to the game),
@@ -82,10 +82,18 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   construction supply is the one row whose path is not under `/my/` and whose ship comes from the request body) and corrected by
   `reconcile` (single flight; walk at `limit=20` with no page cap, ended by dedupe, a page with nothing new and the total; one transaction, on
   one in-process mutex shared with `apply`). Rows are `doc` LONGTEXT written by `stringifyJson` and read through the decoder, never a JSON
-  column. **This service never starts a reconcile by itself** (no boot call, no timer): the contract harness fails on unscripted gateway
-  calls, and the trigger lives in automation-service. The one game read the service does make by itself is the rank's walk (meta#525, `rank/`). The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); no route is `session` since meta#306 retired the live reads (the tier stays in `declaring`). Differences follow spec gate item 5 (`copy/reconcile.ts`
+  column. **The only reconcile this service starts by itself replaces the copy after a game reset** (meta#415, below); the
+  other triggers live in automation-service. The one other game read the service makes by itself is the rank's walk (meta#525, `rank/`). The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); no route is `session` since meta#306 retired the live reads (the tier stays in `declaring`). Differences follow spec gate item 5 (`copy/reconcile.ts`
   `shipFields`, `contractFields`); time-moved values are worked out at read (`copy/read.ts` `shipAt`). The tables are additive; before rolling
   forward after a rollback, truncate all five (README).
+* **A game reset and the copy** (meta#415, `copy/universe.ts`, the one place that decides it). `copy_state.reset_date` is the
+  universe the copy belongs to; a later date from `authStatus.ts` empties the copy and `last_reconciled_at` in one transaction on the
+  copy's mutex. No flag: a date without an agent is a replacement still to be done, so it outlives a failed walk and a restart,
+  and the reconcile that does it is an ordinary first load (no difference). `Copy.watchUniverse` checks at start and every 60 s,
+  and runs that reconcile with no `Authorization` (st-gateway injects the token, background). A copy never loaded is not asked
+  about. A walk during which the universe moved, or whose own status read shows a later one, stores nothing and is walked again
+  (no ledger compare for it). Keep the watch free of game calls when nothing is pending, and a status read bounded as a whole
+  (connection and body): the contract harness fails on a stray call.
 * **The money ledger** (`src/ledger/`, meta#474): one entry per movement of credits. A movement is read off the answer by its
   row in `ACTIONS` (`copy/apply.ts`, `Parts.movement`), so there is one path table; `Ledger.record` decides sign, class, ledger,
   opening and identity, and never rejects. `apply` calls it under the copy's mutex, in its own transaction before the copy's
@@ -127,7 +135,12 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   report (names `to` before none, then most income, then named last) and never looks at the kind. The rest is `not-named` (per
   kind), `by-hand`, `unattributed`. Rows and total come from one pass over one list, so they add up. Here the rows go to Node
   and are folded there, not summed in SQL (one statement was six times slower on a week, and the rule stays in one place).
-  Callers of one window share the read that waits or runs, so at most three are queued. One who joins counts against
+  A week's ledger is some hundred milliseconds of work on the event loop the ship actions use (meta#524), so its rows are
+  mapped, folded and written to text in steps (`ledger/steps.ts`, `STEP_ITEMS` to a turn), and there is one answer per window:
+  callers share the read that waits or runs, and its bytes are served again for `ROUTES_KEPT_MS` (5 s; `end` says when it was
+  worked out). It is for one agent and one current ledger, looked up through the store's interface on every call (once for all
+  who ask at the same moment), so a reset is never answered from before it. A failed read is not kept.
+  So at most three are queued. One who joins counts against
   `MAX_WAITING_READS` like a waiting read (else 503), and the answer is written to JSON once, inside the read: every caller
   gets those bytes (serialising per caller, back to back, held up the trades for seconds).
   **Finished cycles** (`POST /earnings/cycles`, `fleet:control`, body `startedAt`, the label and route in the same headers): one
@@ -148,7 +161,8 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
     is `unexplained`.
   - Reset: an old-universe answer received after the new universe was read replaces the stored agent until the next reconcile
     (as before the ledger).
-  - Reset with the same agent symbol and headquarters: noticed only at the next reconcile. Until then new movements go to the old
+  - Reset with the same agent symbol and headquarters: the ledger notices only at the next reconcile (after meta#415 the one
+    the copy's watch starts). Until then new movements go to the old
     ledger and stay there. Without a readable reset date, or while the ledger has no date yet, it is not noticed at all: the
     jump in credits is then one `difference`.
   - Whatever calls the game past our services (spacetraders-mcp-server) appears only as a difference.
@@ -174,6 +188,14 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   idle, none older than 3 minutes (checked at checkout), 15 pings 2 s apart at startup, all before any port is
   bound. `db/migrate.ts` is the schema, shared unchanged with the earlier implementation (a rollback to it
   must keep working).
+* **The history is in MongoDB** (meta#573, database `agent`): `db/history.ts` is the interface and the answers' shapes,
+  `db/columns.ts` what MySQL's columns refused and rounded, `db/mongoHistory.ts` the store, `db/mongo.ts` the settings
+  (SRV host with AWS IAM, else a URI; constants for the timeouts and the pool of 5). Nothing connects before `listen`.
+  `client.connect()` is called before first use on purpose: after a failed first connect the driver never reconnects by
+  itself. Reads wait for the one-off copy (`db/historyCopy.ts`, marker in `migrations`). No request waits longer than `DEADLINE_MS` (3 s, `db/mongo.ts`): a write past it counts as failed, goes on, and logs
+  its outcome with the row. Driver errors become
+  `HistoryUnavailable`, whose message goes to the caller and whose cause (it can name the host) goes only to the log.
+  Unit tests use `testSupport/memoryHistory.ts`.
 * **The server** is `http.createServer` with `connectionsCheckingInterval: 1000` (Node's default of 30 s
   makes the 10 s header timeout 10 to 40 s) and `headersTimeout`/`requestTimeout`; an answer that leaves the
   request body unread closes the connection (`closeWhenBodyUnread`: no listener on the socket, which would
@@ -195,7 +217,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   swagger-ui-dist's own `index.html` and `swagger-initializer.js` (the Petstore demo) are `404`.
 * **Known deviations** from the old implementation: ship component `condition`/`integrity` are float64 (#62);
   `deliveredAt` has millisecond precision; MySQL's error text
-  in a 500 body or log line is mysql2's; forwarded JSON is not HTML-escaped; three or more repeats of one list
+  in a 500 body or log line is mysql2's (a history failure says `the history store is unavailable`); forwarded JSON is not HTML-escaped; three or more repeats of one list
   key with a shorter middle one decode differently (stale-slice quirk, not reproduced).
 
 ## Module map
@@ -214,7 +236,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/rank/` | Our rank by credits (meta#525): `index.ts` (`Rank`: hourly walk of `GET /agents`, background lane, only while st-gateway's queues are empty), `store.ts` (the `rank_state` row). `GET /rank` is stored data only | `gateway`, `db` |
 | `src/authStatus.ts` | The universe's reset date from auth-service's public status (2 s, no retry, unknown on any failure); the URL is `AUTH_INTROSPECTION_URL` with `/status` for `/introspect` | stdlib |
 | `src/gateway/` | The only outbound HTTP to st-gateway: `client.ts`, `decode.ts`, `schema.ts`, `json.ts`, `location.ts`, `errors.ts` | stdlib |
-| `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `history.ts` (rows), `time.ts` | `mysql2` |
+| `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `time.ts`; the history: `history.ts`, `columns.ts`, `mongo.ts`, `mongoHistory.ts`, `historyCopy.ts` | `mysql2`, `mongodb` |
 | `src/persistence.ts` | Best-effort history writes after the game confirms | `db` |
 | `src/http/` | muxCompat, body, query, json, cors | stdlib |
 | `src/swagger.ts` | Swagger UI over `openapi.json` | `swagger-ui-express` |
@@ -226,7 +248,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 
 * `db`, `gateway` and `http` never import `controllers`. `db` and `gateway` never import each other; they are
   joined only in controllers, `persistence.ts` and `copy/`.
-* Only `gateway/client.ts`, `handControl.ts`, `authStatus.ts` and clerk-client make outbound HTTP calls. `authStatus.ts` is one public read per reconcile, carrying no credential, reached from `POST /copy/reconcile` only (the contract suite fails on any other call to auth-service at start or on a timer). `handControl.ts` is the autopilot gate (meta#191): one loopback GET to automation-service per operator hand trade, never carrying the caller's Authorization; it is the one read about a caller's action, so do not copy it. A new upstream call to st-gateway is a method on
+* Only `gateway/client.ts`, `handControl.ts`, `authStatus.ts` and clerk-client make outbound HTTP calls. `authStatus.ts` is one public read, carrying no credential, made by each reconcile and, only for a loaded copy, at start and every 60 s (`Copy.watchUniverse`, meta#415; the contract suite loads no copy and fails on any other call to auth-service). `handControl.ts` is the autopilot gate (meta#191): one loopback GET to automation-service per operator hand trade, never carrying the caller's Authorization; it is the one read about a caller's action, so do not copy it. A new upstream call to st-gateway is a method on
   `GatewayClient`, not a `fetch` in a handler.
 * Only `db` writes SQL. Handlers call named functions, never build queries.
 * Nothing in this module parses, decodes or logs a token, or logs the introspection secret. No JWT library is
@@ -280,7 +302,8 @@ Stated so a violation is recognisable in review:
 **Startup, in order.** Read and validate the introspection config first (instant; a missing
 `AUTH_INTROSPECTION_*` must crash the container inside the bootstrap script's ~30 s liveness window rather than
 after a slow MySQL ping loop), then the database (pool, ping with retry, migrate), the gateway address (read
-once), the route policy, and only then bind `PORT` (default 80).
+once), the route policy, and only then bind `PORT` (default 80). MongoDB is never waited for: the history copy starts
+beside `listen` and retries.
 
 **Migration order:** create tables, widen columns (`WIDENED_COLUMNS`), add columns (`ADDED_COLUMNS`), create indexes
 (`INDEXES`). Widening precedes indexing so an index is never built on a column about to be rebuilt; an added column exists
@@ -306,6 +329,7 @@ Changing any of these breaks a known consumer.
 | `POST /contracts/{id}/deliveries` request body | fleet-service | `{shipSymbol, tradeSymbol, units}`; needs `fleet:control` since meta#71 |
 | `AUTH_INTROSPECTION_URL`, `AUTH_INTROSPECTION_SECRET`, `X-Introspection-Secret` | infrastructure `agent-service/main.tf`, meta compose, auth-service | Names fixed by `meta/fixtures/introspection.json` |
 | The five auth sentences and their statuses | command-interface, automation-service's classifier | clerk-client's messages |
+| `MONGODB_SRV_HOST`, `MONGODB_URI` | infrastructure `agent-service/main.tf`, meta compose | The same names as market-service's |
 | The MySQL schema | the previous (Go) image, for a rollback | See invariant 7; the `copy_*` and ledger tables are additive and inert for it, and the route columns are nullable |
 | `X-Work-Kind`, `X-Work-Cycle`, `X-Work-Contract`, `X-Work-From`, `X-Work-To`, `X-Work-Good` | fleet-service (on `/copy/apply`), automation-service | 1-64 printable ASCII; stored byte for byte |
 | `/api/agent/v1/earnings*` routes | command-interface, automation-service | Reads public, the cycle report `fleet:control`; null means unknown, never 0 (meta#475) |
@@ -337,9 +361,10 @@ Changing any of these breaks a known consumer.
 |---|---|---|
 | Routes, auth, validation, writes, reads | `src/__tests__/app.test.ts`, `reads.test.ts`, `writes.test.ts`, `requestBody.test.ts`, `segments.test.ts`, `policy.test.ts` | supertest against the real app (`testSupport/createTestApp.ts`), `FakeSql` for the DB, a stub gateway and a stub auth centre on loopback |
 | Gateway client and decoding | `client.test.ts`, `decode.test.ts`, `json.test.ts`, `gatewayErrors.test.ts` | stub HTTP server; the pinned fixture |
-| Config, DB, persistence | `config.test.ts`, `db.test.ts`, `sql.test.ts`, `persistence.test.ts` | `FakeSql` |
+| Config, DB, persistence | `config.test.ts`, `db.test.ts`, `sql.test.ts`, `persistence.test.ts` | `FakeSql`; `persistence.test.ts` the memory history store |
 | Connections | `connections.test.ts` | real sockets |
 | Real MySQL | `mysql.integration.test.ts`, `copy.integration.test.ts` | run when `TEST_MYSQL_HOST` is set (`TEST_MYSQL_PORT` too) |
+| The history | `history.integration.test.ts` (MongoDB, `TEST_MONGODB_URI`; the copy also needs MySQL), `mongoUnavailable.test.ts`, `columns.test.ts` | the same scenarios against the memory store and MongoDB |
 | The money ledger and earnings per route | `ledger.test.ts` (memory store), `earnings.test.ts` (the fleet read's statement text, the earnings routes in the spec), `ledger.integration.test.ts` (MySQL, database `<TEST_MYSQL_DATABASE>-ledger`): the same scenarios, `testSupport/ledgerScenarios.ts` | supertest, `fakeGame.ts`, entries read through the ledger store |
 | The stored copy | `copy.test.ts` (memory store), `copy.integration.test.ts` (MySQL): the same scenarios, `testSupport/copyScenarios.ts` | supertest, `testSupport/fakeGame.ts` (a counting fake st-gateway), a fake clock |
 | Tooling | `dependencies.test.ts`, `runContract.test.ts` | the dependency checker and the contract judge, pure |

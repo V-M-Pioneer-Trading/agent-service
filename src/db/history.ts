@@ -1,13 +1,9 @@
 /**
- * @file The history tables, read and written: the former Go service's src/db/contracts.go and transactions.go (deleted in agent-service#38; `git show 65bb4b2:src/db/contracts.go`).
- *
- * Only this module (and migrate.ts) writes SQL; handlers call the named functions below, never
- * build a query. Values arrive here already shaped for the columns (times as UTC text, int64 as
- * text or bigint) and leave as the JSON answers' own shapes.
+ * @file The history: trades, contract deliveries and contracts, as the handlers see it. `mongoHistory.ts` keeps it
+ * (meta#573); handlers call these named functions and never build a query. The rows' rules are `columns.ts`.
  */
 
-import { asText, type Sql, type SqlValue } from "./sql";
-import { fromSqlTime } from "./time";
+import { instantOfDate, toRfc3339, type Instant } from "./time";
 
 /** The credit-moving events this service records; the `?type=` filter is validated against the same list. */
 export const TRANSACTION_TYPES = ["SHIP_PURCHASE", "PURCHASE", "SELL"] as const;
@@ -27,7 +23,7 @@ export interface Delivery {
   deliveredAt: string;
 }
 
-/** A history row as the API shows it: a member that is NULL in the table is absent. */
+/** A history row as the API shows it: a member that was not recorded is absent. */
 export interface Transaction {
   type: TransactionType;
   shipSymbol: string;
@@ -42,7 +38,7 @@ export interface Transaction {
   occurredAt: string;
 }
 
-/** A row to insert: SQL values, times already as UTC text. */
+/** A row to record, as the handlers have it. */
 export interface NewTransaction {
   readonly type: TransactionType;
   readonly shipSymbol: string;
@@ -53,7 +49,7 @@ export interface NewTransaction {
   readonly pricePerUnit: bigint | null;
   readonly totalPrice: bigint;
   readonly agentCredits: bigint;
-  readonly occurredAt: string;
+  readonly occurredAt: Instant;
 }
 
 export interface NewDelivery {
@@ -61,7 +57,7 @@ export interface NewDelivery {
   readonly shipSymbol: string;
   readonly tradeSymbol: string;
   readonly units: bigint;
-  readonly deliveredAt: string;
+  readonly deliveredAt: Instant;
 }
 
 export interface NewContract {
@@ -71,124 +67,69 @@ export interface NewContract {
   readonly accepted: boolean;
   readonly fulfilled: boolean;
   readonly rawJson: string;
-  readonly updatedAt: string;
+  readonly updatedAt: Instant;
 }
 
+/** The rows as they are kept: checked, and the time in whole seconds. */
+export type TransactionRow = Omit<NewTransaction, "occurredAt"> & { readonly occurredAt: Date };
+export type DeliveryRow = Omit<NewDelivery, "deliveredAt"> & { readonly deliveredAt: Date };
+export type ContractRow = Omit<NewContract, "updatedAt"> & { readonly updatedAt: Date };
+
 export interface TransactionQuery {
-  /** "" is no filter on the ship. */
+  /** "" is no filter on the ship. Bytes are a symbol that is not UTF-8, which no row has. */
   readonly shipSymbol: string | Buffer;
   readonly type: TransactionType | null;
   readonly limit: number;
 }
 
-export const UPSERT_CONTRACT_SQL = `
-		INSERT INTO contracts (id, faction_symbol, type, accepted, fulfilled, raw_json, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON DUPLICATE KEY UPDATE
-			accepted   = VALUES(accepted),
-			fulfilled  = VALUES(fulfilled),
-			raw_json   = VALUES(raw_json),
-			updated_at = VALUES(updated_at)
-	`;
-
-export const INSERT_DELIVERY_SQL = `
-		INSERT INTO contract_deliveries (contract_id, ship_symbol, trade_symbol, units, delivered_at)
-		VALUES (?, ?, ?, ?, ?)
-	`;
-
-export const SELECT_DELIVERIES_SQL = `
-		SELECT contract_id, ship_symbol, trade_symbol, units, delivered_at
-		FROM contract_deliveries WHERE contract_id = ?
-		ORDER BY delivered_at ASC
-	`;
-
-export const TRANSACTION_COLUMNS = `type, ship_symbol, waypoint_symbol, ship_type, trade_symbol,
-	units, price_per_unit, total_price, agent_credits, occurred_at`;
-
-export const INSERT_TRANSACTION_SQL = `
-		INSERT INTO transactions (${TRANSACTION_COLUMNS})
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`;
-
-const asInt = (v: unknown): bigint => BigInt(v as string | number | bigint);
-const orNull = (v: bigint | null): string | null => (v === null ? null : v.toString());
-
-export class HistoryStore {
-  private readonly sql: Sql;
-
-  constructor(sql: Sql) {
-    this.sql = sql;
-  }
-
-  /** The latest known state of a contract, keyed by SpaceTraders' contract id. */
-  async upsertContract(c: NewContract): Promise<void> {
-    await this.sql.execute(UPSERT_CONTRACT_SQL, [c.id, c.factionSymbol, c.type, c.accepted ? 1 : 0, c.fulfilled ? 1 : 0, c.rawJson, c.updatedAt]);
-  }
-
+export interface HistoryStore {
+  /** The latest known state of a contract, keyed by SpaceTraders' contract id (without regard to case). */
+  upsertContract(c: NewContract): Promise<void>;
   /** One deliver-contract event, reported by fleet-service after it delivered cargo on SpaceTraders. */
-  async insertDelivery(d: NewDelivery): Promise<void> {
-    await this.sql.execute(INSERT_DELIVERY_SQL, [d.contractId, d.shipSymbol, d.tradeSymbol, d.units.toString(), d.deliveredAt]);
-  }
-
-  /** A contract's recorded deliveries, oldest first. Never null: no deliveries is []. The id is compared under MySQL's collation, in MySQL. */
-  async deliveriesForContract(contractId: string | Buffer): Promise<Delivery[]> {
-    const rows = await this.sql.execute(SELECT_DELIVERIES_SQL, [contractId]);
-    return rows.map(
-      (r): Delivery => ({
-        contractId: asText(r[0]),
-        shipSymbol: asText(r[1]),
-        tradeSymbol: asText(r[2]),
-        units: asInt(r[3]),
-        deliveredAt: fromSqlTime(asText(r[4])),
-      }),
-    );
-  }
-
+  insertDelivery(d: NewDelivery): Promise<void>;
+  /** A contract's recorded deliveries, oldest first. Never null: no deliveries is []. */
+  deliveriesForContract(contractId: string | Buffer): Promise<Delivery[]>;
   /** A ship purchase, a cargo purchase or a cargo sale, recorded right after the SpaceTraders call that made it. */
-  async insertTransaction(t: NewTransaction): Promise<void> {
-    await this.sql.execute(INSERT_TRANSACTION_SQL, [
-      t.type,
-      t.shipSymbol,
-      t.waypointSymbol,
-      t.shipType,
-      t.tradeSymbol,
-      orNull(t.units),
-      orNull(t.pricePerUnit),
-      t.totalPrice.toString(),
-      t.agentCredits.toString(),
-      t.occurredAt,
-    ]);
-  }
-
+  insertTransaction(t: NewTransaction): Promise<void>;
   /** Transactions, newest first, optionally narrowed to a ship and/or a type. Never null. */
-  async listTransactions(q: TransactionQuery): Promise<Transaction[]> {
-    let query = `SELECT ${TRANSACTION_COLUMNS} FROM transactions`;
-    const conditions: string[] = [];
-    const args: SqlValue[] = [];
-    if (q.shipSymbol.length > 0) {
-      conditions.push("ship_symbol = ?");
-      args.push(q.shipSymbol);
-    }
-    if (q.type !== null) {
-      conditions.push("type = ?");
-      args.push(q.type);
-    }
-    if (conditions.length > 0) query += ` WHERE ${conditions.join(" AND ")}`;
-    query += " ORDER BY occurred_at DESC LIMIT ?";
-    // As text: the binary protocol sends a number as a double, which LIMIT refuses.
-    args.push(String(q.limit));
+  listTransactions(q: TransactionQuery): Promise<Transaction[]>;
+}
 
-    const rows = await this.sql.execute(query, args);
-    return rows.map((r): Transaction => {
-      const t: Transaction = { type: asText(r[0]) as TransactionType, shipSymbol: asText(r[1]), waypointSymbol: asText(r[2]) } as Transaction;
-      if (r[3] !== null) t.shipType = asText(r[3]);
-      if (r[4] !== null) t.tradeSymbol = asText(r[4]);
-      if (r[5] !== null) t.units = asInt(r[5]);
-      if (r[6] !== null) t.pricePerUnit = asInt(r[6]);
-      t.totalPrice = asInt(r[7]);
-      t.agentCredits = asInt(r[8]);
-      t.occurredAt = fromSqlTime(asText(r[9]));
-      return t;
-    });
+/** The store did not answer. The message is what a caller may see; the cause (which can name the host) is for the log. */
+export class HistoryUnavailable extends Error {
+  constructor(cause: unknown) {
+    super("the history store is unavailable", { cause });
+    this.name = "HistoryUnavailable";
   }
+}
+
+/** An error's message and those of its causes, for the log. */
+export function reasonOf(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  return err.cause === undefined ? err.message : `${err.message}: ${reasonOf(err.cause)}`;
+}
+
+/** A row as one line of a log, so that a lost one can be written again by hand. It holds no secret. */
+export const rowText = (row: object): string => JSON.stringify(row, (_key, v: unknown) => (typeof v === "bigint" ? v.toString() : v));
+
+const time = (date: Date): string => toRfc3339(instantOfDate(date));
+
+export const deliveryOf = (r: DeliveryRow): Delivery => ({
+  contractId: r.contractId,
+  shipSymbol: r.shipSymbol,
+  tradeSymbol: r.tradeSymbol,
+  units: r.units,
+  deliveredAt: time(r.deliveredAt),
+});
+
+export function transactionOf(r: TransactionRow): Transaction {
+  const t = { type: r.type, shipSymbol: r.shipSymbol, waypointSymbol: r.waypointSymbol } as Transaction;
+  if (r.shipType !== null) t.shipType = r.shipType;
+  if (r.tradeSymbol !== null) t.tradeSymbol = r.tradeSymbol;
+  if (r.units !== null) t.units = r.units;
+  if (r.pricePerUnit !== null) t.pricePerUnit = r.pricePerUnit;
+  t.totalPrice = r.totalPrice;
+  t.agentCredits = r.agentCredits;
+  t.occurredAt = time(r.occurredAt);
+  return t;
 }

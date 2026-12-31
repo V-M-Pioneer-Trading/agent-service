@@ -73,6 +73,7 @@ export function defaultEnv(stubs: StubPorts): Record<string, string> {
     MYSQL_USER: process.env['CONTRACT_MYSQL_USER'] ?? 'root',
     MYSQL_PASSWORD: process.env['CONTRACT_MYSQL_PASSWORD'] ?? 'example',
     MYSQL_DATABASE: process.env['CONTRACT_MYSQL_DATABASE'] ?? 'vnm-agent-db',
+    MONGODB_URI: process.env['CONTRACT_MONGODB_URI'] ?? `mongodb://${mysqlHost}:27017/?directConnection=true`,
   };
 }
 

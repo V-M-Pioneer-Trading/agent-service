@@ -2,9 +2,9 @@ import type { Server } from "node:http";
 import request from "supertest";
 import { Copy } from "../copy";
 import { SqlCopyStore } from "../copy/store";
-import { HistoryStore } from "../db/history";
+import { MemoryHistoryStore } from "../testSupport/memoryHistory";
 import { migrate } from "../db/migrate";
-import { MysqlSql, type Sql } from "../db/sql";
+import { MysqlSql } from "../db/sql";
 import { GatewayClient } from "../gateway/client";
 import { MAX_WAITING_COPY_READS, MAX_WAITING_READS } from "../http/readQueue";
 import { Ledger } from "../ledger";
@@ -76,20 +76,12 @@ const HELD_SECONDS = 3;
     const copyStore = slowed(store, ["rows", "row", "lastReconciledAt", "differences"]);
     const ledger = new SqlLedgerStore(sql);
     const copy = new Copy({ store: copyStore, ledger: new Ledger(ledger, () => undefined), gateway, log: () => undefined });
-    const historySql: Sql = {
-      execute: async (statement, params) => {
-        if (/^\s*SELECT/.test(statement)) await occupy();
-        return sql.execute(statement, params);
-      },
-      transaction: (fn) => sql.transaction(fn),
-      ping: () => sql.ping(),
-      close: () => Promise.resolve(),
-    };
+    const history = new MemoryHistoryStore(async (call) => { if (call.op === "listTransactions") await occupy(); });
     const { app } = createTestApp(
       {
         gateway,
         copy,
-        history: new HistoryStore(historySql),
+        history,
         earnings: new Earnings({ store: ledger, agent: async () => { await occupy(); return null; } }),
         rank: new Rank({ store: slowed(new SqlRankStore(sql), ["read"]), gateway, ourSymbol: () => Promise.resolve(null) }),
         errorLog: (line) => { throw new Error(line); },

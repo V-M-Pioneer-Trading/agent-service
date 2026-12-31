@@ -2,9 +2,8 @@ import express from "express";
 import net from "node:net";
 import type { AddressInfo } from "node:net";
 import { createExpressAuth } from "@v-m-pioneer-trading/clerk-client";
-import { HistoryStore } from "../db/history";
+import { MemoryHistoryStore } from "../testSupport/memoryHistory";
 import { clientErrorAnswer, createHttpServer } from "../server";
-import { FakeSql } from "../testSupport/fakeSql";
 import { createTestApp, stubCentre } from "../testSupport/createTestApp";
 
 jest.setTimeout(30000);
@@ -12,7 +11,7 @@ jest.setTimeout(30000);
 const WRITER = { state: "active", identity: { sub: "u", kind: "operator", scopes: ["fleet:control"] } } as const;
 
 async function listen(identity: Parameters<typeof stubCentre>[0]) {
-  const { app } = createTestApp({ history: new HistoryStore(new FakeSql()) }, stubCentre(identity));
+  const { app } = createTestApp({ history: new MemoryHistoryStore() }, stubCentre(identity));
   const server = createHttpServer(app);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   return { server, port: (server.address() as AddressInfo).port };
@@ -115,7 +114,7 @@ describe("the header timeout is 10 s, checked every second", () => {
 async function listenSlowCentre(answer: Parameters<typeof stubCentre>[0]) {
   const centre = stubCentre(answer);
   const slow = { introspect: async (token: string) => (await new Promise((r) => setTimeout(r, 20)), centre.introspector.introspect(token)) };
-  const { app } = createTestApp({ history: new HistoryStore(new FakeSql()), auth: createExpressAuth(slow) }, centre);
+  const { app } = createTestApp({ history: new MemoryHistoryStore(), auth: createExpressAuth(slow) }, centre);
   const server = createHttpServer(app);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   return { server, port: (server.address() as AddressInfo).port };
@@ -239,9 +238,11 @@ describe("a caller who leaves before a history read answers", () => {
   it("leaves nothing in the error log (no bigint serialisation error from a second answer)", async () => {
     const logged: unknown[][] = [];
     const spy = jest.spyOn(console, "error").mockImplementation((...a: unknown[]) => void logged.push(a));
-    const slow = async () => (await new Promise((r) => setTimeout(r, 150)), [["SELL", "S", "W", null, "T", 1, 1, "9007199254740993", "1", "2026-03-04 05:06:07"]]);
-    const sql = new FakeSql().on(/FROM transactions/, slow as never);
-    const { app } = createTestApp({ history: new HistoryStore(sql) }, stubCentre(WRITER));
+    const history = new MemoryHistoryStore();
+    await history.insertTransaction({ type: "SELL", shipSymbol: "S", waypointSymbol: "W", shipType: null, tradeSymbol: "T", units: 1n, pricePerUnit: 1n, totalPrice: 9007199254740993n, agentCredits: 1n, occurredAt: { seconds: 1772600767, nanos: 0 } });
+    const slow = new MemoryHistoryStore(() => new Promise<void>((r) => setTimeout(r, 150)));
+    slow.transactions.push(...history.transactions);
+    const { app } = createTestApp({ history: slow }, stubCentre(WRITER));
     const server = createHttpServer(app);
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const port = (server.address() as AddressInfo).port;

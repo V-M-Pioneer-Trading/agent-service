@@ -1,4 +1,3 @@
-import { HistoryStore } from "../db/history";
 import { setUpDatabase } from "../db/setup";
 import { MysqlSql } from "../db/sql";
 
@@ -33,15 +32,12 @@ const config = {
     try {
       expect((await sql.execute("SELECT @@session.time_zone, @@global.time_zone"))[0]).toEqual(["+00:00", "+05:00"]);
       const ship = `TZ-${String(Date.now())}`;
-      await new HistoryStore(sql).insertTransaction({
-        type: "SELL", shipSymbol: ship, waypointSymbol: "W", shipType: null, tradeSymbol: "T", units: 1n, pricePerUnit: 1n,
-        totalPrice: 9007199254740993n, agentCredits: 1n, occurredAt: "2026-03-04 05:06:07.600000",
-      });
+      await sql.execute(
+        "INSERT INTO transactions (type, ship_symbol, waypoint_symbol, units, price_per_unit, total_price, agent_credits, occurred_at) VALUES ('SELL', ?, 'W', 1, 1, 1, 1, ?)",
+        [ship, "2026-03-04 05:06:07.600000"],
+      );
       // The instant itself, which a session in +05:00 would have shifted by five hours.
       expect((await sql.execute("SELECT UNIX_TIMESTAMP(occurred_at) FROM transactions WHERE ship_symbol = ?", [ship]))[0]?.[0]).toBe("1772600768");
-      expect(await new HistoryStore(sql).listTransactions({ shipSymbol: ship.toLowerCase(), type: null, limit: 5 })).toEqual([
-        expect.objectContaining({ occurredAt: "2026-03-04T05:06:08Z", totalPrice: 9007199254740993n, shipSymbol: ship }),
-      ]);
     } finally {
       await sql.close();
     }

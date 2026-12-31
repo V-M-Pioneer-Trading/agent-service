@@ -1,4 +1,3 @@
-import { HistoryStore, INSERT_DELIVERY_SQL, INSERT_TRANSACTION_SQL, UPSERT_CONTRACT_SQL } from "../db/history";
 import { COLUMN_TYPE_SQL, INDEX_EXISTS_SQL, migrate, SCHEMA } from "../db/migrate";
 import { PING_ATTEMPTS, PING_DELAY_MS, setUpDatabase, waitForDatabase } from "../db/setup";
 import { fromSqlTime, instantOfDate, instantOfTime, isZeroTime, toRfc3339, toSqlTime } from "../db/time";
@@ -43,6 +42,8 @@ describe("migrate", () => {
       flat(COLUMN_TYPE_SQL),
       flat(COLUMN_TYPE_SQL),
       flat(COLUMN_TYPE_SQL),
+      "ALTER TABLE copy_state ADD COLUMN reset_date VARCHAR(64) NULL",
+      flat(COLUMN_TYPE_SQL),
       "ALTER TABLE ledger_entry ADD COLUMN route_from VARCHAR(64) COLLATE utf8mb4_bin NULL",
       flat(COLUMN_TYPE_SQL),
       "ALTER TABLE ledger_entry ADD COLUMN route_to VARCHAR(64) COLLATE utf8mb4_bin NULL",
@@ -63,7 +64,7 @@ describe("migrate", () => {
       ["transactions", "total_price"],
       ["transactions", "agent_credits"],
     ]);
-    expect(sql.calls[14]?.params).toEqual(["ledger_entry", "route_from"]);
+    expect(sql.calls[14]?.params).toEqual(["copy_state", "reset_date"]);
   });
 
   it("a database an earlier version made (INT money): both columns are widened, and before any index is built", async () => {
@@ -80,7 +81,7 @@ describe("migrate", () => {
   });
 
   it("a BIGINT column, a column that is not there, and an index that is: nothing is altered or created", async () => {
-    const types = { "transactions.total_price": "bigint", "ledger_entry.route_from": "varchar", "ledger_entry.route_to": "varchar", "ledger_entry.route_good": "varchar" };
+    const types = { "transactions.total_price": "bigint", "copy_state.reset_date": "varchar", "ledger_entry.route_from": "varchar", "ledger_entry.route_to": "varchar", "ledger_entry.route_good": "varchar" };
     const sql = database(types, ["idx_deliveries_contract", "idx_transactions_occurred", "idx_transactions_ship", "idx_ledger_entry_received", "idx_ledger_entry_cycle"]);
     await migrate(sql, () => undefined);
     expect(sql.statements().filter((s) => /^(ALTER|CREATE INDEX)/.test(s))).toEqual([]);
@@ -218,123 +219,5 @@ describe("times for MySQL", () => {
     expect(fromSqlTime("2026-03-04 05:06:07")).toBe("2026-03-04T05:06:07Z");
     expect(fromSqlTime("2026-03-04 05:06:07.000000")).toBe("2026-03-04T05:06:07Z");
     expect(() => fromSqlTime("0000-00-00 00:00:00x")).toThrow();
-  });
-});
-
-describe("the history store's SQL", () => {
-  const tx = {
-    type: "SELL" as const,
-    shipSymbol: "SHIP-1",
-    waypointSymbol: "X1-A",
-    shipType: null,
-    tradeSymbol: "IRON",
-    units: 2n,
-    pricePerUnit: 3n,
-    totalPrice: 9007199254740993n,
-    agentCredits: -10n,
-    occurredAt: "2026-03-04 05:06:07",
-  };
-
-  it("inserts a transaction with ten placeholders in the column order, int64 as exact decimal text", async () => {
-    const sql = new FakeSql();
-    await new HistoryStore(sql).insertTransaction(tx);
-    expect(flat(sql.calls[0]?.sql ?? "")).toBe(
-      "INSERT INTO transactions (type, ship_symbol, waypoint_symbol, ship_type, trade_symbol, units, price_per_unit, total_price, agent_credits, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    );
-    expect(sql.calls[0]?.sql).toBe(INSERT_TRANSACTION_SQL);
-    expect(sql.calls[0]?.params).toEqual(["SELL", "SHIP-1", "X1-A", null, "IRON", "2", "3", "9007199254740993", "-10", "2026-03-04 05:06:07"]);
-  });
-
-  it("a ship purchase's cargo members are NULL, an empty ship type is not", async () => {
-    const sql = new FakeSql();
-    await new HistoryStore(sql).insertTransaction({ ...tx, type: "SHIP_PURCHASE", shipType: "", tradeSymbol: null, units: null, pricePerUnit: null });
-    expect(sql.calls[0]?.params.slice(3, 7)).toEqual(["", null, null, null]);
-  });
-
-  it("upserts a contract on its id, updating only the state", async () => {
-    const sql = new FakeSql();
-    await new HistoryStore(sql).upsertContract({ id: "C", factionSymbol: "F", type: "PROCUREMENT", accepted: true, fulfilled: false, rawJson: "{}", updatedAt: "2026-03-04 05:06:07" });
-    expect(flat(UPSERT_CONTRACT_SQL)).toBe(
-      "INSERT INTO contracts (id, faction_symbol, type, accepted, fulfilled, raw_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE accepted = VALUES(accepted), fulfilled = VALUES(fulfilled), raw_json = VALUES(raw_json), updated_at = VALUES(updated_at)",
-    );
-    expect(sql.calls[0]?.params).toEqual(["C", "F", "PROCUREMENT", 1, 0, "{}", "2026-03-04 05:06:07"]);
-    await new HistoryStore(sql).upsertContract({ id: "C", factionSymbol: "F", type: "T", accepted: false, fulfilled: true, rawJson: "{}", updatedAt: "x" });
-    expect(sql.calls[1]?.params.slice(3, 5)).toEqual([0, 1]);
-  });
-
-  it("inserts a delivery, units as decimal text", async () => {
-    const sql = new FakeSql();
-    await new HistoryStore(sql).insertDelivery({ contractId: "C", shipSymbol: "S", tradeSymbol: "T", units: 2147483648n, deliveredAt: "2026-03-04 05:06:07.123000" });
-    expect(flat(INSERT_DELIVERY_SQL)).toBe("INSERT INTO contract_deliveries (contract_id, ship_symbol, trade_symbol, units, delivered_at) VALUES (?, ?, ?, ?, ?)");
-    expect(sql.calls[0]?.params).toEqual(["C", "S", "T", "2147483648", "2026-03-04 05:06:07.123000"]);
-  });
-
-  it("lists deliveries oldest first, filtered by the contract in SQL", async () => {
-    const sql = new FakeSql().on(/contract_deliveries/, [
-      ["C", "S", "T", 3, "2026-03-04 05:06:07"],
-      ["C", "S2", "T2", 4, "2026-03-04 05:06:08"],
-    ]);
-    const rows = await new HistoryStore(sql).deliveriesForContract("C");
-    expect(flat(sql.calls[0]?.sql ?? "")).toBe("SELECT contract_id, ship_symbol, trade_symbol, units, delivered_at FROM contract_deliveries WHERE contract_id = ? ORDER BY delivered_at ASC");
-    expect(sql.calls[0]?.params).toEqual(["C"]);
-    expect(rows).toEqual([
-      { contractId: "C", shipSymbol: "S", tradeSymbol: "T", units: 3n, deliveredAt: "2026-03-04T05:06:07Z" },
-      { contractId: "C", shipSymbol: "S2", tradeSymbol: "T2", units: 4n, deliveredAt: "2026-03-04T05:06:08Z" },
-    ]);
-    expect(Object.keys(rows[0] ?? {})).toEqual(["contractId", "shipSymbol", "tradeSymbol", "units", "deliveredAt"]);
-  });
-
-  it("no deliveries is an empty list", async () => {
-    expect(await new HistoryStore(new FakeSql()).deliveriesForContract("C")).toEqual([]);
-  });
-
-  describe("listing transactions", () => {
-    const base = "SELECT type, ship_symbol, waypoint_symbol, ship_type, trade_symbol, units, price_per_unit, total_price, agent_credits, occurred_at FROM transactions";
-    const list = async (q: Parameters<HistoryStore["listTransactions"]>[0]) => {
-      const sql = new FakeSql();
-      await new HistoryStore(sql).listTransactions(q);
-      return { statement: flat(sql.calls[0]?.sql ?? ""), params: sql.calls[0]?.params };
-    };
-
-    it("no filter: newest first, and the limit as text (the binary protocol sends a number as a double, which LIMIT refuses)", async () => {
-      expect(await list({ shipSymbol: "", type: null, limit: 100 })).toEqual({ statement: `${base} ORDER BY occurred_at DESC LIMIT ?`, params: ["100"] });
-    });
-
-    it("by ship", async () => {
-      expect(await list({ shipSymbol: "S", type: null, limit: 5 })).toEqual({ statement: `${base} WHERE ship_symbol = ? ORDER BY occurred_at DESC LIMIT ?`, params: ["S", "5"] });
-    });
-
-    it("by type", async () => {
-      expect(await list({ shipSymbol: "", type: "SELL", limit: 1000 })).toEqual({ statement: `${base} WHERE type = ? ORDER BY occurred_at DESC LIMIT ?`, params: ["SELL", "1000"] });
-    });
-
-    it("by ship and type, in that order", async () => {
-      expect(await list({ shipSymbol: "S", type: "PURCHASE", limit: 7 })).toEqual({
-        statement: `${base} WHERE ship_symbol = ? AND type = ? ORDER BY occurred_at DESC LIMIT ?`,
-        params: ["S", "PURCHASE", "7"],
-      });
-    });
-
-    it("a ship symbol that is bytes, not text, goes through as bytes", async () => {
-      const bytes = Buffer.from([0xff]);
-      expect((await list({ shipSymbol: bytes, type: null, limit: 1 })).params?.[0]).toBe(bytes);
-      expect((await list({ shipSymbol: Buffer.alloc(0), type: null, limit: 1 })).statement).not.toContain("WHERE");
-    });
-
-    it("rows come back as the API shows them: NULL members are absent, empty and zero ones are not, BIGINT is exact", async () => {
-      const sql = new FakeSql().on(/FROM transactions/, [
-        ["SELL", "S", "W", null, "T", 0, 0, "9007199254740993", "-5", "2026-03-04 05:06:07"],
-        ["SHIP_PURCHASE", "S2", "W2", "SHIP_PROBE", null, null, null, "55000", "120000", "2026-03-04 05:06:08"],
-        ["SHIP_PURCHASE", "", "", "", null, null, null, "0", "0", "2026-03-04 05:06:09"],
-      ]);
-      const rows = await new HistoryStore(sql).listTransactions({ shipSymbol: "", type: null, limit: 10 });
-      expect(rows).toEqual([
-        { type: "SELL", shipSymbol: "S", waypointSymbol: "W", tradeSymbol: "T", units: 0n, pricePerUnit: 0n, totalPrice: 9007199254740993n, agentCredits: -5n, occurredAt: "2026-03-04T05:06:07Z" },
-        { type: "SHIP_PURCHASE", shipSymbol: "S2", waypointSymbol: "W2", shipType: "SHIP_PROBE", totalPrice: 55000n, agentCredits: 120000n, occurredAt: "2026-03-04T05:06:08Z" },
-        { type: "SHIP_PURCHASE", shipSymbol: "", waypointSymbol: "", shipType: "", totalPrice: 0n, agentCredits: 0n, occurredAt: "2026-03-04T05:06:09Z" },
-      ]);
-      expect(Object.keys(rows[0] ?? {})).toEqual(["type", "shipSymbol", "waypointSymbol", "tradeSymbol", "units", "pricePerUnit", "totalPrice", "agentCredits", "occurredAt"]);
-      expect(Object.keys(rows[1] ?? {})).toEqual(["type", "shipSymbol", "waypointSymbol", "shipType", "totalPrice", "agentCredits", "occurredAt"]);
-    });
   });
 });

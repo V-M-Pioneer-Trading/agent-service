@@ -3,7 +3,7 @@
  * both. A transaction works on a copy of the state and replaces the state when it resolves.
  */
 
-import type { CheckedRead, EntryRow, LedgerRow, LedgerStore, NewLedger, RouteCycle, RouteEntry, SumQuery, SumRow, TimeRange, Who } from "../ledger/store";
+import type { CheckedRead, EntryRow, LedgerRow, LedgerStore, NewLedger, PaymentShip, RouteCycle, RouteEntry, SumQuery, SumRow, TimeRange, Who } from "../ledger/store";
 
 interface State {
   ledgers: LedgerRow[];
@@ -58,6 +58,16 @@ export class MemoryLedgerStore implements LedgerStore {
   }
   async addCycle(ledgerId: bigint, cycle: RouteCycle): Promise<void> {
     if (!this.state.cycles.some((c) => c.ledgerId === ledgerId && c.cycle === cycle.cycle)) this.state.cycles.push({ ...cycle, ledgerId });
+  }
+  async paymentShips(ledgerId: bigint, range: TimeRange): Promise<PaymentShip[]> {
+    const own = this.state.entries.map((e, i) => ({ ...e, id: i + 1 })).filter((e) => e.ledgerId === ledgerId);
+    const payments = own.filter((e) => (e.type === "contract_accept" || e.type === "contract_fulfil") && e.shipSymbol === null && e.labelCycle !== null);
+    return payments
+      .filter((p) => p.receivedAt >= range.from && p.receivedAt < range.to)
+      .flatMap((p) => {
+        const ships = new Set(own.filter((e) => e.labelCycle === p.labelCycle).map((e) => e.shipSymbol));
+        return [...ships].flatMap((shipSymbol) => (shipSymbol === null ? [] : [{ id: p.id, type: p.type, amount: p.amount, shipSymbol }]));
+      });
   }
   async firstLabelledAt(): Promise<number | null> {
     return this.state.entries.find((e) => e.labelKind !== null)?.receivedAt ?? null;

@@ -62,6 +62,15 @@ describe("the universe's reset date, read from auth-service", () => {
     expect(await createUniverseSource(url, 50)()).toBeNull();
   });
 
+  // The fault of navigation-service#71: a budget that ends with the headers would leave this read, and the watcher, waiting for good.
+  it("an answer whose body stalls after its headers is unknown once the time is up", async () => {
+    answer = (res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write('{"resetDate":');
+    };
+    expect(await createUniverseSource(url, 100)()).toBeNull();
+  });
+
   it("hands over both dates of one read, the next predicted reset with it", async () => {
     answer = body(JSON.stringify({ state: "HEALTHY", resetDate: "2026-12-13", nextPredictedReset: "2026-12-20T13:00:00+01:00" }));
     const seen: unknown[] = [];

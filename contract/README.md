@@ -29,13 +29,14 @@ It is step 3 of the Go to TypeScript migration (the epic, meta#103).
 ## Running it
 
 In CI: the `contract` job of `.github/workflows/container.yml` builds the image, starts `mysql:9` as a
-service container and runs the suite on every pull request and push to `main`.
+service container and `mongo:8.0` as a one-node replica set (the history, meta#573), and runs the suite on every
+pull request and push to `main`.
 
-Locally, with Docker and a MySQL the container can reach:
+Locally, with Docker and a MySQL and a MongoDB the container can reach:
 
 ```sh
 docker build -t agent-service:contract ..            # from this directory
-docker compose -f ../docker-compose.yml up -d mysql  # root / example / vnm-agent-db
+docker compose -f ../docker-compose.yml up -d mysql mongo  # root / example / vnm-agent-db
 npm ci
 CONTRACT_IMAGE=agent-service:contract npm test       # node --test --test-timeout=60000 contract.test.ts
 ```
@@ -51,11 +52,12 @@ properties, no namespaces, `import type` for types.
 | `CONTRACT_CONTAINER_PORT` | `80` | The port the image listens on (passed to it as `PORT`). |
 | `CONTRACT_MYSQL_HOST` | `host.docker.internal` (`127.0.0.1` with `CONTRACT_COMMAND`) | |
 | `CONTRACT_MYSQL_PORT` / `_USER` / `_PASSWORD` / `_DATABASE` | `3306` / `root` / `example` / `vnm-agent-db` | |
+| `CONTRACT_MONGODB_URI` | `mongodb://<the MySQL host>:27017/?directConnection=true` | |
 | `CONTRACT_STUB_HOST` | `host.docker.internal` (`127.0.0.1` with `CONTRACT_COMMAND`) | How the service reaches the stubs. |
 
 The service is started with `ST_GATEWAY_URL`, `AUTH_INTROSPECTION_URL`,
 `AUTH_INTROSPECTION_SECRET`, `CORS_ALLOWED_ORIGIN` (`https://contract.example.test`),
-`MYSQL_*` and `PORT`, with `--add-host=host.docker.internal:host-gateway` and its
+`MYSQL_*`, `MONGODB_URI` and `PORT`, with `--add-host=host.docker.internal:host-gateway` and its
 port published on 127.0.0.1. The container is removed at the end of the run, also
 after a failure or an interrupt. The service's log is written to `.out/service.log`.
 
@@ -337,7 +339,7 @@ likely to differ.
     **dropped as if absent** (so `limit=2;x=1` is no limit). Validation errors are `400
     text/plain` and need no session.
 37. **A 500 from the database is `failed to record delivery: <driver error>`**
-    (or `failed to load ...`). The tail is the MySQL driver's text and is not pinned;
+    (or `failed to load ...`). The tail names the refusal or says the store is unavailable, and is not pinned;
     the suite asserts the prefix, the status and the content type.
 
 ### Start-up
