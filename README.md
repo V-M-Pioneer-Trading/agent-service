@@ -32,7 +32,7 @@ flowchart LR
 
     gateway["st-gateway<br/>shared rate budget"]
     st["SpaceTraders API"]
-    mongo[("MongoDB<br/>history, ledger, rank")]
+    mongo[("MongoDB<br/>history, ledger, rank,<br/>stored copy")]
     mysql[("MySQL<br/>stored copy")]
     auth["auth-service<br/>POST /auth/v1/introspect"]
 
@@ -403,9 +403,15 @@ duplicate delivery of one transfer answer (same `receivedAt`) applies the receiv
 with no retry, and a strict comparison would drop a real second transfer in the same millisecond. An answer is dropped only when
 older than its row; the stored agent's credits alone still follow a balance the ledger vouches for.
 
-**Rollback runbook.** The copy tables are inert for the previous image. After reverting this PR and before rolling forward
-again, empty all five (`TRUNCATE TABLE copy_ship, copy_contract, copy_agent, copy_state, copy_difference`, one statement each),
-so that the first reconcile is a first load (no flood of differences) and no stale ship is served. **Never include `ledger` or
+**Where it is kept** (meta#574): collections `copyShips`, `copyContracts`, `copyAgent`, `copyState` and `copyDifferences`.
+The copy is not taken over from MySQL: the first reconcile after the move fills it, as a first load, and the reads answer 503
+until then. The differences are taken over with their ids (log line `copy differences copied from MySQL: …`), and new ids go
+on after MySQL's highest one, so automation-service's cursor misses and repeats none. A process keeps the copy it has read:
+each read asks MongoDB only whether it changed, then only for what did.
+
+**Rollback runbook.** An image from before the move reads the copy tables as they were at the move. Empty `copy_ship`,
+`copy_contract` and `copy_agent` before starting it, so that its first reconcile is a first load and serves no stale ship.
+Rolling forward again, empty the collections `copyShips`, `copyContracts` and `copyAgent` first. **Never include `ledger` or
 `ledger_entry` or `ledger_cycle`** in that or any truncation: they are not a copy of anything, and MongoDB was filled from them.
 
 ### The money ledger
@@ -508,16 +514,15 @@ ever needed to differ between environments.
 
 ## Storage
 
-The history, the ledger and the rank are in MongoDB (above); their MySQL tables are only read by the one-off copies. They and the five copy tables are created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
+The history, the ledger and the rank are in MongoDB (above); their MySQL tables are only read by the one-off copies. They and the five old copy tables are created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
 `information_schema` before widening a column or adding an index, so a boot against an
 up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
 
 | Table | Written by | Read by |
 |---|---|---|
 | `contracts`, `contract_deliveries`, `transactions` | nothing since meta#573 | the one-off copy into MongoDB |
-| `copy_ship`, `copy_contract` | `apply`, reconcile | `GET /copy/ships`, `/copy/contracts` (one row per ship or contract: `doc` is the object as written by `stringifyJson`, `position` the game's order) |
-| `copy_agent`, `copy_state` | `apply`, reconcile | `/copy/agent`, `GET /copy` (one row each) |
-| `copy_difference` | reconcile | `GET /copy/differences` |
+| `copy_ship`, `copy_contract`, `copy_agent`, `copy_state` | nothing since meta#574 | nothing |
+| `copy_difference` | nothing since meta#574 | the one-off take-over into MongoDB |
 | `rank_state` | the hourly rank walk; a reconcile's status read writes the reset date and next reset time | `GET /rank` (one row) |
 | `ledger_cycle` | `POST /earnings/cycles` | the routes read (one row per finished cycle and ledger; kept forever) |
 | `ledger`, `ledger_entry` | every applied answer that moved credits; a reconcile writes `difference` rows and the `checked_*`, `reset_date` and `ended_at` columns | the `/earnings` routes (one ledger per agent and headquarters, one row per movement; kept forever) |

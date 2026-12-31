@@ -10,7 +10,7 @@ export const RANK = "rank";
 /** The last number given to a ledger, an entry and a cycle, taken in the transaction that adds one. */
 export const COUNTERS = "counters";
 
-export type CounterName = "ledger" | "ledgerEntry" | "ledgerCycle";
+export type CounterName = "ledger" | "ledgerEntry" | "ledgerCycle" | "copyDifference";
 
 /** A ledger as kept. Ids are numbers, money int64, times dates (milliseconds, UTC). */
 export interface LedgerDoc extends Omit<LedgerRow, "id" | "countsSince" | "openerGameTime" | "checkedSentAt" | "checkedReceivedAt" | "endedAt"> {

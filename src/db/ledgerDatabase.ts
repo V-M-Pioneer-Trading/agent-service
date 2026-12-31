@@ -1,6 +1,7 @@
 /**
- * @file The door to the ledger and the rank in MongoDB (meta#574), database `agent`. Nothing here runs before the server
- * listens. The indexes are made and the ledger is copied from MySQL once (ledgerCopy.ts), and until that has succeeded:
+ * @file The door to what the service stores in MongoDB (meta#574), database `agent`: the ledger, the rank and the stored copy.
+ * Nothing here runs before the server listens. The indexes are made, and the ledger (ledgerCopy.ts) and the copy's
+ * differences (differenceCopy.ts) are taken over from MySQL once, and until that has succeeded:
  *
  *  - a read fails, because a partial ledger would read as a lost one;
  *  - a write waits, in the order it came, and runs after the copy. A booking that went into a store still empty would open a
@@ -14,6 +15,8 @@
 import { MongoNetworkError, MongoServerSelectionError, ReadConcern, WriteConcern, type ClientSession, type Db, type MongoClient } from "mongodb";
 import { Mutex } from "../copy/mutex";
 import { reasonOf } from "./history";
+import { createCopyIndexes } from "./copyCollections";
+import { copyDifferences } from "./differenceCopy";
 import { createLedgerIndexes } from "./ledgerCollections";
 import { copyLedger } from "./ledgerCopy";
 import { DATABASE, DEADLINE_MS } from "./mongo";
@@ -94,6 +97,8 @@ export class LedgerDatabase {
       const db = this.client.db(this.database);
       await createLedgerIndexes(db);
       await copyLedger(this.sql, db, this.log);
+      await createCopyIndexes(db);
+      await copyDifferences(this.sql, db, this.log);
       this.away = false;
       this.settleReady.resolve(db);
       return db;
@@ -106,12 +111,13 @@ export class LedgerDatabase {
   }
 
   read<T>(fn: (db: Db) => Promise<T>): Promise<T> {
-    return this.bounded(READ_DEADLINE_MS, false, async () => fn(await this.copied()));
+    return this.bounded(READ_DEADLINE_MS, null, async () => fn(await this.copied()));
   }
 
-  write<T>(fn: (db: Db) => Promise<T>): Promise<T> {
+  /** `what` names the write in the log when it ends past its deadline. */
+  write<T>(fn: (db: Db) => Promise<T>, what = "ledger"): Promise<T> {
     if (this.client === null) return Promise.reject(new Error("no usable MongoDB setting"));
-    return this.bounded(DEADLINE_MS, true, () =>
+    return this.bounded(DEADLINE_MS, what, () =>
       this.writes.run(async () => {
         // Its failure is `start`'s to report; this write waits for the run that succeeds.
         this.copied().catch(() => undefined);
@@ -121,15 +127,17 @@ export class LedgerDatabase {
   }
 
   /** `fn` in one transaction: it sees one state, and what it wrote is there as a whole or not at all. It may run again. */
-  transaction<T>(kind: "read" | "write", fn: (db: Db, session: ClientSession) => Promise<T>): Promise<T> {
-    return this[kind]((db) => {
+  transaction<T>(kind: "read" | "write", fn: (db: Db, session: ClientSession) => Promise<T>, what?: string): Promise<T> {
+    const run = (db: Db): Promise<T> => {
       // Never: `read` and `write` have refused without a client.
       if (this.client === null) throw new Error("no usable MongoDB setting");
       return this.client.withSession((session) => session.withTransaction(() => fn(db, session), { readConcern: new ReadConcern("snapshot"), writeConcern: new WriteConcern("majority") }));
-    });
+    };
+    return kind === "read" ? this.read(run) : this.write(run, what);
   }
 
-  private async bounded<T>(ms: number, writes: boolean, fn: () => Promise<T>): Promise<T> {
+  /** `writes` names a write; null is a read. */
+  private async bounded<T>(ms: number, writes: string | null, fn: () => Promise<T>): Promise<T> {
     const started = Date.now();
     const work = fn();
     work.then(
@@ -144,8 +152,8 @@ export class LedgerDatabase {
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         this.away = true;
-        if (writes) this.logLate(work, started);
-        reject(new Error(`the ledger store gave no answer within ${String(ms)} ms${writes ? "; the write may still land" : ""}`));
+        if (writes !== null) this.logLate(writes, work, started);
+        reject(new Error(`the store gave no answer within ${String(ms)} ms${writes === null ? "" : "; the write may still land"}`));
       }, ms);
     });
     try {
@@ -155,14 +163,14 @@ export class LedgerDatabase {
     }
   }
 
-  private logLate(work: Promise<unknown>, started: number): void {
+  private logLate(what: string, work: Promise<unknown>, started: number): void {
     const after = (): string => `after ${String(Date.now() - started)} ms, past the deadline`;
     work.then(
       () => {
-        this.log(`ledger write landed ${after()}`);
+        this.log(`${what} write landed ${after()}`);
       },
       (err: unknown) => {
-        this.log(`ledger write failed ${after()}: ${reasonOf(err)}`);
+        this.log(`${what} write failed ${after()}: ${reasonOf(err)}`);
       },
     );
   }

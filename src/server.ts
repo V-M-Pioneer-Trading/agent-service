@@ -9,7 +9,7 @@ import http from "node:http";
 import express, { type ErrorRequestHandler, type Request, type Response } from "express";
 import { COPY_LOCAL, EARNINGS_LOCAL, STORE_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL, RANK_LOCAL, RANK_READS_LOCAL, COPY_READS_LOCAL, HISTORY_READS_LOCAL, SERVICE_EARNINGS_LOCAL } from "./controllers/support";
 import { Copy } from "./copy";
-import { SqlCopyStore } from "./copy/store";
+import { MongoCopyStore } from "./copy/mongoStore";
 import type { HistoryStore } from "./db/history";
 import { LedgerDatabase } from "./db/ledgerDatabase";
 import { openMongo } from "./db/mongo";
@@ -262,7 +262,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
     const gateway = new GatewayClient(config.gatewayProxyUrl);
     const ledgerStore = new MongoLedgerStore(books);
     const universe = createUniverseSource(statusUrlFrom(config.introspection.url), STATUS_TIMEOUT_MS, (dates) => rank.observe(dates));
-    copy = new Copy({ store: new SqlCopyStore(sql), ledger: new Ledger(ledgerStore, (line) => { console.error(line); }), universe, gateway });
+    copy = new Copy({ store: new MongoCopyStore(books), ledger: new Ledger(ledgerStore, (line) => { console.error(line); }), universe, gateway });
     rank = new Rank({ store: new MongoRankStore(books), gateway, ourSymbol: async () => (await copy.read.owner())?.symbol ?? null });
     app = createApp({
       corsAllowedOrigin: config.corsAllowedOrigin,
