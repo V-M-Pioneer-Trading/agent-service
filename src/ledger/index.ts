@@ -33,7 +33,7 @@ export interface GameRead extends CheckedRead {
 
 export type MovementType = "sale" | "cargo_purchase" | "contract_accept" | "contract_fulfil" | "ship" | "fuel" | "repair" | "scrap" | "mount" | "module" | "chart";
 
-/** What the caller of an action says it was for. Stored as given, never interpreted. */
+/** What the caller of an action says it was for. Stored as given; `classOf` reads `kind` for one thing, nothing else is interpreted. */
 export interface Label {
   readonly kind: string;
   readonly cycle: string;
@@ -76,10 +76,14 @@ export interface Recorded extends Movement {
 const INCOME: ReadonlySet<MovementType> = new Set(["sale", "contract_accept", "contract_fulfil", "scrap", "chart"]);
 const INVESTMENT: ReadonlySet<MovementType> = new Set(["ship", "repair", "scrap", "mount", "module"]);
 
-/** A mount or module bought or sold as cargo is an investment like its installation. */
-function classOf(type: MovementType, subject: string): EntryClass {
+/**
+ * A mount or module bought or sold as cargo is an investment like its installation, and so is cargo bought for a construction
+ * site, which only its label tells (meta#589). The class is stored with the entry: it is never worked out again.
+ */
+function classOf(type: MovementType, subject: string, label: Label | null): EntryClass {
   const tradedPart = (type === "sale" || type === "cargo_purchase") && /^(MOUNT|MODULE)_/.test(subject);
-  return INVESTMENT.has(type) || tradedPart ? "investment" : "work";
+  const forSite = type === "cargo_purchase" && label?.kind === "construction";
+  return INVESTMENT.has(type) || tradedPart || forSite ? "investment" : "work";
 }
 
 /** The game's time in milliseconds, or null when the answer has none. */
@@ -200,7 +204,7 @@ export class Ledger {
           ledgerId: ledger.id,
           movementKey: key,
           type: m.type,
-          class: classOf(m.type, m.subject),
+          class: classOf(m.type, m.subject, m.label),
           amount,
           creditsAfter: credits,
           occurredAt: millisOf(m.gameTime) ?? m.receivedAt,

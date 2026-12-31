@@ -1240,6 +1240,45 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
         });
       });
 
+      describe("purchases for a construction site (meta#589)", () => {
+        const SITE = { "X-Work-Kind": "construction", "X-Work-Cycle": "b-1", "X-Work-From": "X1-A-1", "X-Work-To": "X1-A-9", "X-Work-Good": "IRON" };
+        const classes = async (): Promise<[string, string][]> => (await h.entries()).map((e) => [e.type, e.class]);
+
+        it("are investments; its fuel and a sale under its label, and the same purchase by hand, stay work", async () => {
+          await act("purchase", 400, SITE);
+          await act("refuel", 30, SITE);
+          await act("sell", 70, SITE);
+          await act("purchase", 400);
+          expect(await classes()).toEqual([["cargo_purchase", "investment"], ["fuel", "work"], ["sale", "work"], ["cargo_purchase", "work"]]);
+        });
+
+        it.each(["mining", "contract", "Construction", "constructions", "construction-x"])("a purchase labelled %s stays work", async (kind) => {
+          await act("purchase", 400, { "X-Work-Kind": kind, "X-Work-Cycle": "b-1" });
+          expect(await classes()).toEqual([["cargo_purchase", "work"]]);
+        });
+
+        it("are out of net and in investment in every earnings read", async () => {
+          await act("sell", 1000, AUTO, "S-2");
+          await contracted("accept", "C-1", contractWork("C-1"));
+          await act("purchase", 400, SITE);
+          await act("purchase", 25, { ...SITE, "X-Work-Cycle": "b-2", "X-Work-Contract": "C-1" });
+          await act("refuel", 30, SITE);
+          const net = split({ income: 1100, costs: -30, net: 1070, investment: -425 });
+          const answer = await fleet(2);
+          expect([answer.total.money, answer.buckets[0]?.money]).toEqual([{ ...net, unexplained: 0 }, { ...net, unexplained: 0 }]);
+          expect(await read("/ships")).toMatchObject({ ships: [{ shipSymbol: "S-1", money: split({ costs: -30, net: -30, investment: -425 }) }, { shipSymbol: "S-2" }] });
+          expect(((await read("/kinds")).kinds as { kind: string; money: Money }[]).find((k) => k.kind === "construction")?.money).toEqual(earned({ costs: -30, net: -30, investment: -425 }));
+          expect((await read("/cycle?cycle=b-1")).money).toEqual(earned({ costs: -30, net: -30, investment: -400 }));
+          expect((await read("/cycle?cycle=b-2")).money).toEqual(earned({ investment: -25 }));
+          expect(await read("/contracts")).toMatchObject({ contracts: [{ contractId: "C-1", spent: 0 }] });
+          for (const window of ["1h", "6h", "reset"]) {
+            const routes = (await read(`/routes?window=${window}`)) as unknown as { total: Money; rows: { kind: string | null; money: Money }[] };
+            expect([window, routes.total.costs, routes.total.net]).toEqual([window, -30, 1070]);
+            expect(routes.rows.filter((r) => r.kind === "construction").map((r) => [r.money.costs, r.money.net])).toEqual([[-30, -30]]);
+          }
+        });
+      });
+
       describe("routes", () => {
         const MIN = 60_000;
         /** The headers of a labelled action or report: kind, cycle and what the route names. */
