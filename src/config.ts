@@ -1,6 +1,6 @@
 /**
  * @file Environment configuration, with the same variables, defaults and
- * refusals as the former Go service (deleted in agent-service#38; last at commit 65bb4b2, read it with `git show 65bb4b2:src/app-runner.go`, src/db/db.go, src/spacetraders/client.go, src/introspection/center.go). No new variable.
+ * refusals as the former Go service (deleted in agent-service#38; last at commit 65bb4b2, read it with `git show 65bb4b2:src/app-runner.go`, src/db/db.go, src/spacetraders/client.go, src/introspection/center.go). MONGODB_* (meta#573) came later.
  *
  * An error thrown from here ends the process with status 1 before a port is
  * bound (server.ts), like `log.Fatal` in Go. No message echoes the secret.
@@ -203,6 +203,14 @@ export interface MySqlConfig {
   readonly database: string;
 }
 
+/** MONGODB_*: the history store (db/mongo.ts). "" is unset; with neither, the service runs without its history. */
+export interface MongoConfig {
+  /** Production: the Atlas host, signed in to with the host's AWS role. Wins over `uri`. */
+  readonly srvHost: string;
+  /** Local runs and tests. */
+  readonly uri: string;
+}
+
 export interface Config {
   readonly port: number;
   /** ST_GATEWAY_URL with every trailing slash trimmed and "/proxy" appended. */
@@ -213,6 +221,7 @@ export interface Config {
   readonly introspection: IntrospectionConfig;
   /** MYSQL_*: the pool is opened from these before any port is bound (db/setup.ts). */
   readonly mysql: MySqlConfig;
+  readonly mongo: MongoConfig;
 }
 
 export const DEFAULT_PORT = "80";
@@ -239,6 +248,7 @@ export function loadConfig(env: Env = process.env): Config {
     corsAllowedOrigin: getEnv(env, "CORS_ALLOWED_ORIGIN", DEFAULT_CORS_ORIGIN),
     automationServiceUrl: getEnv(env, "AUTOMATION_SERVICE_URL", DEFAULT_AUTOMATION_URL).replace(/\/+$/, ""),
     introspection,
+    mongo: { srvHost: goTrimSpace(env.MONGODB_SRV_HOST ?? ""), uri: goTrimSpace(env.MONGODB_URI ?? "") },
     mysql: {
       host: getEnv(env, "MYSQL_HOST", "mysql"),
       port: getEnv(env, "MYSQL_PORT", "3306"),

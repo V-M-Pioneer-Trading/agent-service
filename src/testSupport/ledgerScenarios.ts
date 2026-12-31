@@ -8,14 +8,13 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import request from "supertest";
 import { Copy } from "../copy";
-import { HistoryStore } from "../db/history";
+import { MemoryHistoryStore } from "./memoryHistory";
 import { GatewayClient } from "../gateway/client";
 import { Ledger } from "../ledger";
 import { Earnings, MAX_WAITING_READS } from "../ledger/earnings";
 import type { EntryType, EntryRow, LedgerStore } from "../ledger/store";
 import { createTestApp, stubCentre } from "./createTestApp";
 import { agent, contract, FakeGame, iso, ship, T0, type Json } from "./fakeGame";
-import { FakeSql } from "./fakeSql";
 import { MemoryCopyStore } from "./memoryCopyStore";
 
 export interface LedgerHandle {
@@ -55,7 +54,7 @@ async function harness(make: () => Promise<LedgerHandle>) {
   };
   const earnings = new Earnings({ store, agent: owner, clock });
   const centre = stubCentre(WRITER);
-  const app = createTestApp({ gateway, copy, earnings, history: new HistoryStore(new FakeSql()), errorLog: () => undefined }, centre).app;
+  const app = createTestApp({ gateway, copy, earnings, history: new MemoryHistoryStore(), errorLog: () => undefined }, centre).app;
   type Headers = Record<string, string>;
   const post = (path: string, body?: string, headers: Headers = {}) => {
     const r = request(app).post(`${API}${path}`).set("Authorization", SESSION).set("Content-Type", "application/json").set(headers);

@@ -10,7 +10,9 @@ import express, { type ErrorRequestHandler, type Request, type Response } from "
 import { COPY_LOCAL, EARNINGS_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL, RANK_LOCAL, RANK_READS_LOCAL, COPY_READS_LOCAL, HISTORY_READS_LOCAL, SERVICE_EARNINGS_LOCAL } from "./controllers/support";
 import { Copy } from "./copy";
 import { SqlCopyStore } from "./copy/store";
-import { HistoryStore } from "./db/history";
+import type { HistoryStore } from "./db/history";
+import { openMongo } from "./db/mongo";
+import { MongoHistoryStore } from "./db/mongoHistory";
 import { Ledger } from "./ledger";
 import { Earnings } from "./ledger/earnings";
 import { SqlLedgerStore } from "./ledger/store";
@@ -105,7 +107,7 @@ export interface AppDeps {
   readonly auth: ExpressAuth;
   /** The only way out of the service: st-gateway. */
   readonly gateway: GatewayClient;
-  /** The history tables: what the writes record and the public reads serve. */
+  /** The history: what the writes record and the public reads serve. */
   readonly history: HistoryStore;
   /** The stored copy of the game (meta#297). */
   readonly copy: Copy;
@@ -243,6 +245,10 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
     process.exit(1);
   }
 
+  // Never waited for: the service serves everything else while MongoDB is unset or unreachable (meta#573).
+  const log = (line: string) => { console.log(line); };
+  const history = new MongoHistoryStore(openMongo(config.mongo, log), sql, log);
+
   let app: ReturnType<typeof createApp>;
   let rank: Rank;
   try {
@@ -259,7 +265,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
       rank,
       earnings: new Earnings({ store: ledgerStore, agent: () => copy.read.owner() }),
       verdictSource: createFetchVerdict(config.automationServiceUrl),
-      history: new HistoryStore(sql),
+      history,
       log: (line) => { console.log(line); },
     });
   } catch (err) {
@@ -271,6 +277,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   // is how often Node looks for requests past headersTimeout, so it is what makes 10 s mean 10 s.
   const server = createHttpServer(app);
   rank.start();
+  history.start();
   server.listen(config.port, () => { console.log(`agent-service listening on :${String(config.port)}`);
     console.log(`hand-control gate asks ${config.automationServiceUrl}`);
   });
@@ -283,7 +290,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
     console.log(`received ${signal}, shutting down`);
     rank.stop();
     server.close(() => {
-      void sql.close().finally(() => process.exit(0));
+      void Promise.allSettled([history.stop(), sql.close()]).then(() => process.exit(0));
     });
     server.closeIdleConnections();
     setTimeout(() => process.exit(1), 10_000).unref();

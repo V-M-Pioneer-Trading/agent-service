@@ -3,7 +3,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import request from "supertest";
 import { Copy } from "../copy";
-import { HistoryStore } from "../db/history";
+import { MemoryHistoryStore } from "../testSupport/memoryHistory";
 import { GatewayClient } from "../gateway/client";
 import { MAX_WAITING_COPY_READS, MAX_WAITING_READS } from "../http/readQueue";
 import { Ledger } from "../ledger";
@@ -11,7 +11,6 @@ import { Earnings } from "../ledger/earnings";
 import { Rank } from "../rank";
 import { createTestApp, stubCentre } from "../testSupport/createTestApp";
 import { agent, ship } from "../testSupport/fakeGame";
-import { FakeSql } from "../testSupport/fakeSql";
 import { MemoryCopyStore } from "../testSupport/memoryCopyStore";
 import { MemoryLedgerStore } from "../testSupport/memoryLedgerStore";
 import { MemoryRankStore } from "../testSupport/memoryRankStore";
@@ -68,14 +67,12 @@ async function held() {
   await memory.put("ship", { key: "S-1", position: 0, doc: JSON.stringify(ship("S-1")), answeredAt: 0 });
   const copyStore = gated(memory, ["rows", "row", "agent", "lastReconciledAt", "differences"], g.pass);
   const ledgerStore = gated(new MemoryLedgerStore(), ["transaction"], g.pass);
-  const sql = new FakeSql()
-    .on(/FROM transactions/, (async () => { await g.pass(); return []; }) as never)
-    .on(/FROM contract_deliveries/, (async () => { await g.pass(); return []; }) as never);
+  const history = new MemoryHistoryStore(async () => { await g.pass(); });
   const gateway = new GatewayClient("http://gateway.invalid/proxy");
   const copy = new Copy({ store: copyStore, ledger: new Ledger(new MemoryLedgerStore(), () => undefined), gateway, log: () => undefined });
   const rank = new Rank({ store: gated(new MemoryRankStore(), ["read"], g.pass), gateway, ourSymbol: () => Promise.resolve(null) });
   const { app } = createTestApp(
-    { copy, rank, earnings: new Earnings({ store: ledgerStore, agent: () => Promise.resolve(null) }), history: new HistoryStore(sql) },
+    { copy, rank, earnings: new Earnings({ store: ledgerStore, agent: () => Promise.resolve(null) }), history },
     stubCentre({ state: "active", identity: { sub: "u", kind: "operator", scopes: ["fleet:control"] } }),
   );
   return { g, app };

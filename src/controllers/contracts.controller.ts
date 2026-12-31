@@ -5,9 +5,9 @@ import { decodeBody } from "../http/body";
 import { TextAnswer } from "../http/json";
 import { readLabel } from "../http/label";
 import { segmentFromEnd } from "../http/muxCompat";
-import { instantOfDate, toRfc3339, toSqlTime } from "../db/time";
+import { instantOfDate, toRfc3339 } from "../db/time";
 import { deliveryRequestSchema } from "../gateway/schema";
-import type { Delivery as StoredDelivery } from "../db/history";
+import { reasonOf, rowText, type Delivery as StoredDelivery } from "../db/history";
 import type { Caller, GatewayClient } from "../gateway/client";
 import type { ContractAndAgent as Decoded } from "../gateway/schema";
 import type { ContractAndAgent, Delivery, DeliveryRequest } from "./models";
@@ -93,11 +93,13 @@ export class ContractsController extends Controller {
     const at = instantOfDate(new Date());
     let row: StoredDelivery;
     try {
-      // The contract id is the path segment as the router decoded it; MySQL refuses it when it is not UTF-8.
+      // The contract id is the path segment as the router decoded it; one that is not UTF-8 is refused.
       const id = symbolColumn(segmentFromEnd(req, 1));
-      await historyOf(req).insertDelivery({ contractId: id, shipSymbol: body.shipSymbol, tradeSymbol: body.tradeSymbol, units: body.units, deliveredAt: toSqlTime(at) });
+      await historyOf(req).insertDelivery({ contractId: id, shipSymbol: body.shipSymbol, tradeSymbol: body.tradeSymbol, units: body.units, deliveredAt: at });
       row = { contractId: id, shipSymbol: body.shipSymbol, tradeSymbol: body.tradeSymbol, units: body.units, deliveredAt: toRfc3339(at) };
     } catch (err) {
+      const lost = { contractId: utf8(segmentFromEnd(req, 1)), shipSymbol: body.shipSymbol, tradeSymbol: body.tradeSymbol, units: body.units };
+      errorLogOf(req)(`failed to record delivery: ${reasonOf(err)}; row ${rowText(lost)}`);
       throw new TextAnswer(500, `failed to record delivery: ${err instanceof Error ? err.message : String(err)}`);
     }
     return await answer<Delivery>(req, row);

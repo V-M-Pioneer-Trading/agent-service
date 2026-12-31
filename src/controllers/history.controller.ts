@@ -1,19 +1,19 @@
 import { Controller, Get, Path, Query, Request, Response, Route, Tags } from "@tsoa/runtime";
 import type { Request as ExpressRequest } from "express";
-import { isTransactionType, transactionTypeNames, type TransactionType as StoredType } from "../db/history";
+import { isTransactionType, reasonOf, transactionTypeNames, type TransactionType as StoredType } from "../db/history";
 import { TextAnswer } from "../http/json";
 import { segmentFromEnd } from "../http/muxCompat";
 import { atoi, Query as GoQuery, rawQueryOf } from "../http/query";
 import { textOrBytes } from "../persistence";
 import type { Delivery, Transaction, TransactionType } from "./models";
-import { answer, goneOf, historyOf, historyReadsOf } from "./support";
+import { answer, errorLogOf, goneOf, historyOf, historyReadsOf } from "./support";
 
 /** limit: the default, and the most one answer holds. */
 export const DEFAULT_TRANSACTION_LIMIT = 100;
 export const MAX_TRANSACTION_LIMIT = 1000;
 
 /**
- * The two public reads, served entirely from this service's own MySQL history. A visitor with no
+ * The two public reads, served entirely from this service's own history. A visitor with no
  * header is served; a presented token is still introspected, and a bad one is a 401, never a
  * visitor (routePolicy in auth.ts). Lists are `[]`, never `null`.
  */
@@ -31,9 +31,10 @@ export class HistoryController extends Controller {
   public async getDeliveries(@Path() contractId: string, @Request() req: ExpressRequest): Promise<Delivery[]> {
     const rows = await historyReadsOf(req).run(goneOf(req), async () => {
       try {
-        // The id is matched by MySQL, under its collation (case and accents are ignored), never in this process.
+        // The id is matched by the store, under its collation (case and accents are ignored), never in this process.
         return await historyOf(req).deliveriesForContract(textOrBytes(segmentFromEnd(req, 1)));
       } catch (err) {
+        errorLogOf(req)(`failed to load deliveries: ${reasonOf(err)}`);
         throw new TextAnswer(500, `failed to load deliveries: ${err instanceof Error ? err.message : String(err)}`);
       }
     });
@@ -78,7 +79,7 @@ export class HistoryController extends Controller {
       wanted = name;
     }
 
-    // An unparseable limit used to be silently replaced by the default, and an arbitrarily large one was passed straight to MySQL.
+    // An unparseable limit used to be silently replaced by the default, and an arbitrarily large one was passed straight to the database.
     let count = DEFAULT_TRANSACTION_LIMIT;
     const rawLimit = query.get("limit");
     if (rawLimit.length > 0) {
@@ -91,6 +92,7 @@ export class HistoryController extends Controller {
       try {
         return await historyOf(req).listTransactions({ shipSymbol: textOrBytes(query.get("shipSymbol")), type: wanted, limit: count });
       } catch (err) {
+        errorLogOf(req)(`failed to load transactions: ${reasonOf(err)}`);
         throw new TextAnswer(500, `failed to load transactions: ${err instanceof Error ? err.message : String(err)}`);
       }
     });

@@ -15,13 +15,14 @@ import type { UnencodableTime } from "./gateway/json";
 import { stringifyJson, validLength } from "./gateway/json";
 import type { Contract, MarketTransactionResult, PurchaseShipResult } from "./gateway/schema";
 import type { HistoryStore, NewTransaction, TransactionType } from "./db/history";
-import { instantOfDate, instantOfTime, isZeroTime, toSqlTime, type Instant } from "./db/time";
+import { reasonOf, rowText } from "./db/history";
+import { instantOfDate, instantOfTime, isZeroTime, type Instant } from "./db/time";
 
 export type Log = (line: string) => void;
 
 /**
- * Bytes as a string, or null when they are not UTF-8. A Go string holds any bytes, MySQL refuses
- * those in a utf8mb4 column, and that refusal is what the history sees; a JavaScript string cannot
+ * Bytes as a string, or null when they are not UTF-8. A Go string holds any bytes, MySQL refused
+ * those in a utf8mb4 column, and the history still does; a JavaScript string cannot
  * hold them, so the caller treats null as that refusal.
  */
 export function utf8(bytes: Uint8Array): string | null {
@@ -33,7 +34,7 @@ export function utf8(bytes: Uint8Array): string | null {
   return Buffer.from(bytes).toString("utf8");
 }
 
-/** A path symbol as a column value: the refusal MySQL would make, for bytes that are not UTF-8. */
+/** A path symbol as a column value: the refusal MySQL made, for bytes that are not UTF-8. */
 export function symbolColumn(bytes: Uint8Array): string {
   const text = utf8(bytes);
   if (text === null) throw new Error("Incorrect string value: the symbol is not valid UTF-8");
@@ -41,15 +42,16 @@ export function symbolColumn(bytes: Uint8Array): string {
 }
 
 /** The gateway's timestamp, or now when it is the zero time. */
-function occurredAt(stamp: string | UnencodableTime, now: Date): string {
+function occurredAt(stamp: string | UnencodableTime, now: Date): Instant {
   const instant = instantOfTime(stamp);
-  const at: Instant = isZeroTime(instant) ? instantOfDate(now) : instant;
-  return toSqlTime(at);
+  return isZeroTime(instant) ? instantOfDate(now) : instant;
 }
 
 async function persist(store: HistoryStore, row: () => NewTransaction, type: TransactionType, ship: () => string, log: Log): Promise<void> {
+  let built: NewTransaction | undefined;
   try {
-    await store.insertTransaction(row());
+    built = row();
+    await store.insertTransaction(built);
   } catch (err) {
     let name: string;
     try {
@@ -57,7 +59,7 @@ async function persist(store: HistoryStore, row: () => NewTransaction, type: Tra
     } catch {
       name = "?";
     }
-    log(`failed to persist ${type} transaction for ${name}: ${err instanceof Error ? err.message : String(err)}`);
+    log(`failed to persist ${type} transaction for ${name}: ${reasonOf(err)}${built === undefined ? "" : `; row ${rowText(built)}`}`);
   }
 }
 
@@ -132,14 +134,14 @@ export async function persistContract(store: HistoryStore, contract: Contract, l
       accepted: contract.accepted,
       fulfilled: contract.fulfilled,
       rawJson,
-      updatedAt: toSqlTime(instantOfDate(now())),
+      updatedAt: instantOfDate(now()),
     });
   } catch (err) {
-    log(`failed to persist contract ${contract.id}: ${err instanceof Error ? err.message : String(err)}`);
+    log(`failed to persist contract ${contract.id}: ${reasonOf(err)}; accepted=${String(contract.accepted)} fulfilled=${String(contract.fulfilled)}`);
   }
 }
 
-/** Bytes as a query parameter: text when they are UTF-8, else as they are (MySQL then judges them, as it did for Go's string). */
+/** Bytes as a query parameter: text when they are UTF-8, else as they are (no row holds them). */
 export function textOrBytes(bytes: Uint8Array): string | Buffer {
   return utf8(bytes) ?? Buffer.from(bytes);
 }
