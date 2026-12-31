@@ -57,11 +57,14 @@ const warnAbsent = () => {
   console.warn("hand-control gate open: automation-service is not reachable or has no hand-control route; hand trades are not gated");
 };
 
+const NOT_RUNNING: unknown[] = ["ECONNREFUSED", "ENOTFOUND"];
+
 const isNotRunning = (err: unknown): boolean => {
   const cause = (err as { cause?: { code?: unknown; errors?: { code?: unknown }[] } } | null)?.cause;
-  if (cause?.code === "ECONNREFUSED" || cause?.code === "ENOTFOUND") return true;
+  // Several addresses: judge every one. The error's own `code` is only the first one's.
   const inner = cause?.errors;
-  return Array.isArray(inner) && inner.length > 0 && inner.every((e) => e.code === "ECONNREFUSED");
+  if (Array.isArray(inner)) return inner.length > 0 && inner.every((e) => NOT_RUNNING.includes(e.code));
+  return NOT_RUNNING.includes(cause?.code);
 };
 
 /** Production verdict source: one GET to automation-service's public hand-control read. `baseUrl` has no trailing slash. */

@@ -221,6 +221,28 @@ describe("automation-service's name at the resolver", () => {
     expect(lookup).toHaveBeenCalled();
   }, 10_000);
 
+  /** Node's AggregateError for a name with several addresses: its own `code` is the first address's. */
+  const failsPerAddress = (codes: string[]) =>
+    jest.spyOn(global, "fetch").mockRejectedValue(
+      new TypeError("fetch failed", { cause: { code: codes[0], errors: codes.map((code) => ({ code })) } })
+    );
+
+  it.each([
+    ["ECONNREFUSED", "ETIMEDOUT"],
+    ["ETIMEDOUT", "ECONNREFUSED"],
+  ])("addresses failing with %s then %s are unavailable", async (first, second) => {
+    failsPerAddress([first, second]);
+    expect(await verdict("S-1")).toEqual({ kind: "unavailable" });
+  });
+
+  it.each([
+    ["ECONNREFUSED", "ECONNREFUSED"],
+    ["ECONNREFUSED", "ENOTFOUND"],
+  ])("addresses failing with %s then %s are absent", async (first, second) => {
+    failsPerAddress([first, second]);
+    expect(await verdict("S-1")).toEqual({ kind: "absent" });
+  });
+
   it.each(["UND_ERR_CONNECT_TIMEOUT", "ETIMEDOUT", "ECONNRESET", "ENETUNREACH"])(
     "a connection that fails with %s is unavailable",
     async (code) => {
