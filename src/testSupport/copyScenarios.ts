@@ -432,7 +432,8 @@ export function copyScenarios(name: string, make: () => Promise<StoreHandle>): v
         await h.game.held_();
         h.universe.date = NEW;
         const check = h.copy.checkUniverse();
-        await new Promise((r) => setTimeout(r, 20));
+        // Until the check has emptied the copy, however long the store takes for it.
+        for (let i = 0; i < 500 && (await h.get("/copy/agent")).status !== 503; i++) await new Promise((r) => setTimeout(r, 10));
         await expectNotStored();
         h.game.ships = [ship("S-1", { units: 5, inventory: [line("IRON", 5)] }), ship("S-9")];
         h.game.contracts = [contract("C-9", { accepted: true })];
