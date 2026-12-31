@@ -68,6 +68,8 @@ class HoldingStore implements CopyStore {
   pruneDifferences(before: number): Promise<void> { return this.inner.pruneDifferences(before); }
   differences(after: bigint, limit: number): Promise<Difference[]> { return this.inner.differences(after, limit); }
   latestDifferenceId(): Promise<bigint> { return this.inner.latestDifferenceId(); }
+  universe(): Promise<string | null> { return this.inner.universe(); }
+  setUniverse(resetDate: string): Promise<void> { return this.inner.setUniverse(resetDate); }
 }
 
 async function harness(make: () => Promise<StoreHandle>) {
@@ -80,7 +82,14 @@ async function harness(make: () => Promise<StoreHandle>) {
   const gateway = new GatewayClient(`${url}/proxy`);
   const log: string[] = [];
   const ledgerStore = new MemoryLedgerStore();
-  const copy = new Copy({ store, ledger: new Ledger(ledgerStore, (l) => void log.push(l)), gateway, clock, log: (l) => void log.push(l) });
+  const universe: { date: string | null; asked: number } = { date: null, asked: 0 };
+  const readDate = (): Promise<string | null> => {
+    universe.asked++;
+    return Promise.resolve(universe.date);
+  };
+  /** A new process on the same database. */
+  const restart = (): Copy => new Copy({ store, ledger: new Ledger(ledgerStore, (l) => void log.push(l)), gateway, universe: readDate, clock, log: (l) => void log.push(l) });
+  const copy = restart();
   const deps = { gateway, copy, history: new MemoryHistoryStore(), errorLog: () => undefined };
   const writer = createTestApp(deps, stubCentre(WRITER)).app;
   const reader = createTestApp(deps, stubCentre(READER)).app;
@@ -101,6 +110,8 @@ async function harness(make: () => Promise<StoreHandle>) {
     reader,
     ledgerStore,
     store,
+    universe,
+    restart,
     advance: (ms: number): void => { time.now += ms; },
     reconcile: () => post("/copy/reconcile"),
     apply: (method: "POST" | "PATCH", path: string, data: Json, body: Json | null = null, receivedAt: string = stamp()) =>
@@ -301,6 +312,140 @@ export function copyScenarios(name: string, make: () => Promise<StoreHandle>): v
         expect((await running).status).toBe(200);
         const after = (await h.get("/copy/ships")).body as { cargo: { units: number } }[];
         expect(new Set(after.map((s) => s.cargo.units))).toEqual(new Set([3]));
+      });
+    });
+
+    describe("a game reset (meta#415)", () => {
+      const OLD = "2026-12-13T00:00:00.000Z";
+      const NEW = "2026-12-27T00:00:00.000Z";
+      const symbols = async (path: string, key: string): Promise<unknown[]> => ((await h.get(path)).body as Json[]).map((r) => r[key]);
+      /** A copy loaded in the old universe, then the game wiped and the same agent registered again. */
+      const wipe = async (): Promise<void> => {
+        h.universe.date = OLD;
+        await load([ship("S-1"), ship("S-2")], [contract("C-1", { accepted: true })]);
+        h.universe.date = NEW;
+        h.game.ships = [ship("S-1", { units: 5, inventory: [line("IRON", 5)] }), ship("S-9")];
+        h.game.contracts = [contract("C-9", { accepted: true })];
+      };
+      const expectReplaced = async (): Promise<void> => {
+        expect(await symbols("/copy/ships", "symbol")).toEqual(["S-1", "S-9"]);
+        expect(await symbols("/copy/contracts", "id")).toEqual(["C-9"]);
+        expect(await differences()).toEqual([]);
+      };
+      const expectNotStored = async (): Promise<void> => {
+        for (const path of ["/copy/agent", "/copy/ships", "/copy/ships/S-1", "/copy/contracts"]) expect([path, (await h.get(path)).status]).toEqual([path, 503]);
+        expect(((await h.get("/copy")).body as Json).lastReconciledAt).toBeNull();
+      };
+
+      it("a later date starts one reconcile that replaces the copy without a difference; the next one records them again", async () => {
+        await wipe();
+        const before = gameRequests();
+        await h.copy.checkUniverse();
+        expect(h.game.requests.slice(before)).toEqual(["GET /proxy/my/agent", "GET /proxy/my/ships?page=1&limit=20", "GET /proxy/my/contracts?page=1&limit=20"]);
+        expect(h.game.headers[before]?.authorization).toBeUndefined();
+        await expectReplaced();
+        await h.copy.checkUniverse();
+        expect(gameRequests() - before).toBe(3);
+        h.game.ships = [ship("S-1"), ship("S-9")];
+        expect((await h.reconcile()).status).toBe(200);
+        expect(await differences()).toEqual([expect.objectContaining({ subject: "S-1", fields: ["cargo"] })]);
+      });
+
+      it("the same date, an older one and an unreadable one start nothing", async () => {
+        h.universe.date = NEW;
+        await load([ship("S-1")]);
+        const before = gameRequests();
+        for (const date of [NEW, OLD, null]) {
+          h.universe.date = date;
+          await h.copy.checkUniverse();
+        }
+        expect(gameRequests()).toBe(before);
+        expect(await symbols("/copy/ships", "symbol")).toEqual(["S-1"]);
+      });
+
+      it("a copy that was never loaded is not loaded by the check, and auth-service is not asked", async () => {
+        h.universe.date = OLD;
+        await h.copy.checkUniverse();
+        h.universe.date = NEW;
+        await h.copy.checkUniverse();
+        expect(gameRequests()).toBe(0);
+        expect(h.universe.asked).toBe(0);
+      });
+
+      it("the copy reads answer 'not stored yet' while the replacing reconcile runs, and an action's answer is not applied", async () => {
+        await wipe();
+        h.game.holdTarget = "/proxy/my/ships";
+        const running = h.copy.checkUniverse();
+        await h.game.held_();
+        await expectNotStored();
+        expect(((await h.get("/copy")).body as Json).reconciling).toBe(true);
+        expect((await h.apply("POST", "/my/ships/S-1/orbit", { nav: ship("S-1").nav })).status).toBe(204);
+        expect((await h.apply("POST", "/my/contracts/C-1/accept", { contract: contract("C-1", { accepted: true }), agent: agent() })).status).toBe(204);
+        await expectNotStored();
+        h.game.release();
+        await running;
+        await expectReplaced();
+      });
+
+      it("a replacing reconcile that fails halfway leaves nothing stored, and the next check walks again", async () => {
+        await wipe();
+        h.game.failTarget = "/proxy/my/contracts";
+        await h.copy.checkUniverse();
+        await expectNotStored();
+        h.game.failTarget = null;
+        await h.copy.checkUniverse();
+        await expectReplaced();
+      });
+
+      it("the new agent is not registered yet: the refusal is not stored, and a later check succeeds", async () => {
+        await wipe();
+        h.game.failTarget = "/proxy/my/agent";
+        await h.copy.checkUniverse();
+        await expectNotStored();
+        h.game.failTarget = null;
+        await h.copy.checkUniverse();
+        await expectReplaced();
+      });
+
+      it("a restart in the middle: the new process still answers 'not stored yet' and finishes the replacement", async () => {
+        await wipe();
+        h.game.failTarget = "/proxy/my/ships";
+        await h.copy.checkUniverse();
+        h.game.failTarget = null;
+        const next = h.restart();
+        await expectNotStored();
+        await next.checkUniverse();
+        await expectReplaced();
+      });
+
+      it("a service that was down over the reset replaces the copy at its first check", async () => {
+        await wipe();
+        await h.restart().checkUniverse();
+        await expectReplaced();
+      });
+
+      it("a reconcile that was already running when the reset is seen stores nothing of its walk and walks again", async () => {
+        h.universe.date = OLD;
+        await load([ship("S-1"), ship("S-2")], [contract("C-1", { accepted: true })]);
+        h.game.holdTarget = "/proxy/my/contracts";
+        const running = h.reconcile().then((r) => r);
+        await h.game.held_();
+        h.universe.date = NEW;
+        const check = h.copy.checkUniverse();
+        await new Promise((r) => setTimeout(r, 20));
+        await expectNotStored();
+        h.game.ships = [ship("S-1", { units: 5, inventory: [line("IRON", 5)] }), ship("S-9")];
+        h.game.contracts = [contract("C-9", { accepted: true })];
+        h.game.release();
+        expect((await running).status).toBe(200);
+        await check;
+        await expectReplaced();
+      });
+
+      it("a reconcile that reads the new date before the check does replaces the copy the same way", async () => {
+        await wipe();
+        expect((await h.reconcile()).status).toBe(200);
+        await expectReplaced();
       });
     });
 

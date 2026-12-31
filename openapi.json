@@ -3166,7 +3166,7 @@
             }
           }
         },
-        "description": "When the copy was last reconciled, whether a reconcile runs, when this process started, and the newest difference.",
+        "description": "When the copy was last reconciled, whether a reconcile runs, when this process started, and the newest difference.\n`lastReconciledAt` is null while there is no copy: before the first reconcile, and from a seen game reset until the copy is replaced.",
         "tags": [
           "copy"
         ],
@@ -3239,7 +3239,7 @@
             }
           }
         },
-        "description": "Compares the copy with the game and takes the game's value, as the caller (their Authorization is forwarded, so the\ngateway lane follows them). A call while a reconcile runs joins it. Answers when it is done; a failure relays st-gateway's answer.",
+        "description": "Compares the copy with the game and takes the game's value, as the caller (their Authorization is forwarded, so the\ngateway lane follows them). A call while a reconcile runs joins it. Answers when it is done; a failure relays st-gateway's answer.\n\nA game reset (a later `resetDate` from auth-service) empties the copy: every copy read is then a 503 with `Retry-After`, and\nthe service runs this reconcile by itself until one has stored the new universe. Nothing of that replacement is recorded as a\ndifference.",
         "tags": [
           "copy"
         ],

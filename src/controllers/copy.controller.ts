@@ -25,9 +25,10 @@ function readMoney(read: BodyRead, schema: Schema): unknown {
 
 /**
  * The stored copy of the game (meta#297): ships, contracts and the agent kept on our side, current from what our actions
- * answer and corrected by reconciles. The reads below never reach the game; only a reconcile does, and only when asked.
+ * answer and corrected by reconciles. The reads below never reach the game; only a reconcile does: when asked, and after a game
+ * reset.
  *
- * With no copy yet (nothing reconciled), a read is a 503 with `Retry-After`, never an empty list. The live reads
+ * With no copy yet (nothing reconciled, or a game reset seen and not replaced yet), a read is a 503 with `Retry-After`, never an empty list. The live reads
  * (`/agent`, `/ships`, `/contracts`, ...) are unchanged and still ask the game.
  *
  * The public reads of the copy share one queue (meta#533): one at a time, at most 40 waiting, then 503 with `Retry-After`.
@@ -36,7 +37,10 @@ function readMoney(read: BodyRead, schema: Schema): unknown {
 @Response<string>(401, "no verified session")
 @Response<string>(503, "auth-service could not be asked")
 export class CopyController extends Controller {
-  /** When the copy was last reconciled, whether a reconcile runs, when this process started, and the newest difference. */
+  /**
+   * When the copy was last reconciled, whether a reconcile runs, when this process started, and the newest difference.
+   * `lastReconciledAt` is null while there is no copy: before the first reconcile, and from a seen game reset until the copy is replaced.
+   */
   @Tags("copy")
   @Response<string>(503, "too many copy reads are waiting (then Retry-After says when to ask again), or auth-service could not be asked")
   @Get("copy")
@@ -47,6 +51,10 @@ export class CopyController extends Controller {
   /**
    * Compares the copy with the game and takes the game's value, as the caller (their Authorization is forwarded, so the
    * gateway lane follows them). A call while a reconcile runs joins it. Answers when it is done; a failure relays st-gateway's answer.
+   *
+   * A game reset (a later `resetDate` from auth-service) empties the copy: every copy read is then a 503 with `Retry-After`, and
+   * the service runs this reconcile by itself until one has stored the new universe. Nothing of that replacement is recorded as a
+   * difference.
    */
   @Tags("copy")
   @Response<string>(403, "session lacks fleet:control")

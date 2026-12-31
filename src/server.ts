@@ -251,11 +251,12 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
 
   let app: ReturnType<typeof createApp>;
   let rank: Rank;
+  let copy: Copy;
   try {
     const gateway = new GatewayClient(config.gatewayProxyUrl);
     const ledgerStore = new SqlLedgerStore(sql);
     const universe = createUniverseSource(statusUrlFrom(config.introspection.url), STATUS_TIMEOUT_MS, (dates) => rank.observe(dates));
-    const copy = new Copy({ store: new SqlCopyStore(sql), ledger: new Ledger(ledgerStore, (line) => { console.error(line); }), universe, gateway });
+    copy = new Copy({ store: new SqlCopyStore(sql), ledger: new Ledger(ledgerStore, (line) => { console.error(line); }), universe, gateway });
     rank = new Rank({ store: new SqlRankStore(sql), gateway, ourSymbol: async () => (await copy.read.owner())?.symbol ?? null });
     app = createApp({
       corsAllowedOrigin: config.corsAllowedOrigin,
@@ -277,6 +278,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   // is how often Node looks for requests past headersTimeout, so it is what makes 10 s mean 10 s.
   const server = createHttpServer(app);
   rank.start();
+  const stopUniverseWatch = copy.watchUniverse();
   history.start();
   server.listen(config.port, () => { console.log(`agent-service listening on :${String(config.port)}`);
     console.log(`hand-control gate asks ${config.automationServiceUrl}`);
@@ -289,6 +291,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   const shutdown = (signal: string) => {
     console.log(`received ${signal}, shutting down`);
     rank.stop();
+    stopUniverseWatch();
     server.close(() => {
       void Promise.allSettled([history.stop(), sql.close()]).then(() => process.exit(0));
     });

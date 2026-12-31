@@ -56,10 +56,13 @@ export interface CopyStore {
   remove(kind: Kind, key: string): Promise<void>;
   agent(): Promise<AgentRow | null>;
   putAgent(row: AgentRow): Promise<void>;
-  /** The agent, every ship and every contract: a first load or a universe reset starts from nothing. */
+  /** The agent, every ship, every contract and `lastReconciledAt`: a first load or a universe reset starts from nothing. The universe's date stays. */
   clear(): Promise<void>;
   lastReconciledAt(): Promise<number | null>;
   setLastReconciledAt(at: number): Promise<void>;
+  /** The reset date of the universe the copy belongs to (universe.ts); null before one was read. */
+  universe(): Promise<string | null>;
+  setUniverse(resetDate: string): Promise<void>;
   addDifference(difference: NewDifference): Promise<void>;
   /** Deletes the differences detected before `before`. */
   pruneDifferences(before: number): Promise<void>;
@@ -123,6 +126,7 @@ export class SqlCopyStore implements CopyStore {
 
   async clear(): Promise<void> {
     for (const table of ["copy_ship", "copy_contract", "copy_agent"]) await this.sql.execute(`DELETE FROM ${table}`);
+    await this.sql.execute("UPDATE copy_state SET last_reconciled_at = NULL WHERE id = 1");
   }
 
   async lastReconciledAt(): Promise<number | null> {
@@ -136,6 +140,16 @@ export class SqlCopyStore implements CopyStore {
       "INSERT INTO copy_state (id, last_reconciled_at) VALUES (1, ?) ON DUPLICATE KEY UPDATE last_reconciled_at = VALUES(last_reconciled_at)",
       [toDatetime(at)],
     );
+  }
+
+  async universe(): Promise<string | null> {
+    const found = await this.sql.execute("SELECT reset_date FROM copy_state WHERE id = 1");
+    const v = found[0]?.[0];
+    return v === undefined || v === null ? null : asText(v);
+  }
+
+  async setUniverse(resetDate: string): Promise<void> {
+    await this.sql.execute("INSERT INTO copy_state (id, reset_date) VALUES (1, ?) ON DUPLICATE KEY UPDATE reset_date = VALUES(reset_date)", [resetDate]);
   }
 
   async addDifference(d: NewDifference): Promise<void> {

@@ -1,14 +1,14 @@
 /**
- * @file The game's reset date, asked of auth-service (`GET /auth/v1/status`, public), for the money ledger (meta#474): a later
- * date means a new universe. The next predicted reset comes with it (meta#525).
- * Read by a reconcile only, never at start and never on a timer. No retry; every failure is
+ * @file The game's reset date, asked of auth-service (`GET /auth/v1/status`, public), for the money ledger (meta#474) and the
+ * stored copy (meta#415): a later date means a new universe. The next predicted reset comes with it (meta#525).
+ * Read by each reconcile and by the copy's watch for a reset (copy/index.ts). No retry; every failure is
  * "unknown", never an error. It never calls SpaceTraders.
  */
 
 /** The reset date as an RFC 3339 instant, or null when it could not be read. Never rejects. */
 export type UniverseSource = () => Promise<string | null>;
 
-/** The longest a reconcile waits for the reset date, its connection and body included, before it goes on without one. */
+/** The longest a read of the reset date takes, its connection and body included, before it is given up as unknown. */
 export const STATUS_TIMEOUT_MS = 2000;
 /** An answer longer than this is refused unread. The status body is a few hundred bytes. */
 export const MAX_STATUS_BYTES = 64 * 1024;

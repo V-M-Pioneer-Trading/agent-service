@@ -350,8 +350,16 @@ contract or agent that differed. A reconcile costs ceil(ships/20) + ceil(contrac
 contracts); the walk has no page cap and ends itself (ids deduplicated, a page with nothing new, the latest `meta.total`), and
 when it falls short of the total the reconcile fails and writes nothing.
 
-This service never starts a reconcile by itself: no boot reconcile, no timer. automation-service's check loop and the operator's
-button call `POST /copy/reconcile`, the only route that reads the game; the `/copy` reads never do (the live read routes were retired in meta#306).
+automation-service's check loop and the operator's button call `POST /copy/reconcile`, the only route that reads the game for
+the copy; the `/copy` reads never do (the live read routes were retired in meta#306). The one reconcile this service starts by
+itself is the replacement after a game reset.
+
+**A game reset and the copy** (meta#415). The service asks auth-service for the universe's `resetDate` at start and every 60 s
+(only once the copy has been loaded; each reconcile reads it too). A later date than the one the copy was stored under empties
+the copy: the `/copy` reads answer `503` as before the first reconcile, actions are not applied to it, and a reconcile with no
+credential of its own (st-gateway injects the agent token, background priority) stores the new universe. Nothing of that
+replacement is recorded as a difference. A failed one (the new agent not registered yet, a walk broken off, a restart) is
+tried again every 60 s. A reconcile that was running across the reset stores nothing of its walk and walks again.
 
 A walk whose `meta.total` changes between two of its pages fails the reconcile (a row can move to a page already read and be
 missed while the count still adds up); nothing is written, and the next reconcile starts over.
@@ -409,7 +417,7 @@ spend past our services) becomes one entry of type and class **difference**: sig
 after a reconcile already counted it keeps both entries and adds a difference of the opposite amount, so sum differences, do
 not count them. Nothing is rewritten.
 
-**A game reset.** A reconcile also reads the universe's `resetDate` from auth-service (`GET /auth/v1/status`, derived from
+**A game reset and the ledger.** A reconcile also reads the universe's `resetDate` from auth-service (`GET /auth/v1/status`, derived from
 `AUTH_INTROSPECTION_URL` when that ends in `/introspect`; 2 s, no retry). A later date ends every ledger dated earlier, adds no
 difference for the jump in credits, and the next movement opens a new ledger. An unreadable date changes nothing and refuses nothing.
 
@@ -452,7 +460,8 @@ ever needed to differ between environments.
 | difference retention | 30 days | `src/copy/reconcile.ts` | How long a recorded difference is kept |
 | request body | 1 MiB | `src/http/body.ts` | An inbound request body |
 | introspection timeout | 1s | clerk-client | One call to auth-service, body read included. Fixed by the fixture's contract |
-| reset date timeout / answer | 2s / 64 KiB | `src/authStatus.ts` | A reconcile's one read of auth-service's status |
+| reset date timeout / answer | 2s / 64 KiB | `src/authStatus.ts` | One read of auth-service's status, by a reconcile or the reset watch |
+| reset check interval | 60 s | `src/copy/index.ts` | How often the reset date is asked, and a failed replacement tried again (meta#415) |
 | answer window | 30s | `src/ledger/window.ts` | How long after a read a late answer is still held against it |
 | earnings window | 168 h | `src/ledger/earnings.ts` | Most `hours` an earnings read takes (one universe) |
 | hour windows per statement | 24 | `src/ledger/earnings.ts` | The fleet read's one statement text, sent as often as `hours` needs |

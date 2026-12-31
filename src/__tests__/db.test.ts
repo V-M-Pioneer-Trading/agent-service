@@ -42,6 +42,8 @@ describe("migrate", () => {
       flat(COLUMN_TYPE_SQL),
       flat(COLUMN_TYPE_SQL),
       flat(COLUMN_TYPE_SQL),
+      "ALTER TABLE copy_state ADD COLUMN reset_date VARCHAR(64) NULL",
+      flat(COLUMN_TYPE_SQL),
       "ALTER TABLE ledger_entry ADD COLUMN route_from VARCHAR(64) COLLATE utf8mb4_bin NULL",
       flat(COLUMN_TYPE_SQL),
       "ALTER TABLE ledger_entry ADD COLUMN route_to VARCHAR(64) COLLATE utf8mb4_bin NULL",
@@ -62,7 +64,7 @@ describe("migrate", () => {
       ["transactions", "total_price"],
       ["transactions", "agent_credits"],
     ]);
-    expect(sql.calls[14]?.params).toEqual(["ledger_entry", "route_from"]);
+    expect(sql.calls[14]?.params).toEqual(["copy_state", "reset_date"]);
   });
 
   it("a database an earlier version made (INT money): both columns are widened, and before any index is built", async () => {
@@ -79,7 +81,7 @@ describe("migrate", () => {
   });
 
   it("a BIGINT column, a column that is not there, and an index that is: nothing is altered or created", async () => {
-    const types = { "transactions.total_price": "bigint", "ledger_entry.route_from": "varchar", "ledger_entry.route_to": "varchar", "ledger_entry.route_good": "varchar" };
+    const types = { "transactions.total_price": "bigint", "copy_state.reset_date": "varchar", "ledger_entry.route_from": "varchar", "ledger_entry.route_to": "varchar", "ledger_entry.route_good": "varchar" };
     const sql = database(types, ["idx_deliveries_contract", "idx_transactions_occurred", "idx_transactions_ship", "idx_ledger_entry_received", "idx_ledger_entry_cycle"]);
     await migrate(sql, () => undefined);
     expect(sql.statements().filter((s) => /^(ALTER|CREATE INDEX)/.test(s))).toEqual([]);

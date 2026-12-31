@@ -156,6 +156,7 @@ export const WIDENED_COLUMNS: readonly { readonly table: string; readonly column
  * which names its columns in every INSERT and SELECT, goes on beside the new one. A fresh database takes the same path.
  */
 export const ADDED_COLUMNS: readonly { readonly table: string; readonly column: string; readonly definition: string }[] = [
+  { table: "copy_state", column: "reset_date", definition: "VARCHAR(64) NULL" },
   { table: "ledger_entry", column: "route_from", definition: "VARCHAR(64) COLLATE utf8mb4_bin NULL" },
   { table: "ledger_entry", column: "route_to", definition: "VARCHAR(64) COLLATE utf8mb4_bin NULL" },
   { table: "ledger_entry", column: "route_good", definition: "VARCHAR(64) COLLATE utf8mb4_bin NULL" },
