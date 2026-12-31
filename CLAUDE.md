@@ -73,7 +73,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   Authorization, and a hop from https to http never carries it. Times follow Go 1.25's lenient
   `time.Parse` (see `decode.ts`); an offset of a day or more is read but unencodable, and the answer is
   200 with an empty body (`UnencodableTime`). Known redirect deviations are listed in the contract README.
-* **The game is read only by `POST /copy/reconcile`** (`getMyAgent`, `getMyShipsPage`, `getMyContractsPage`). The six live read
+* **The copy reads the game only in a reconcile** (`getMyAgent`, `getMyShipsPage`, `getMyContractsPage`). The six live read
   routes (`current-agent`, `agent`, `ships`, `ships/{s}`, `contracts`, `contracts/{id}`) were retired in meta#306: they are 404 like any
   unrouted path. Never add a route that reads the game for a caller; readers read `/copy/...`.
 * **The stored copy** (`src/copy/`, meta#297): game data kept on our side, read through `GET /copy/...` (never a call to the game),
@@ -82,10 +82,18 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   construction supply is the one row whose path is not under `/my/` and whose ship comes from the request body) and corrected by
   `reconcile` (single flight; walk at `limit=20` with no page cap, ended by dedupe, a page with nothing new and the total; one transaction, on
   one in-process mutex shared with `apply`). Rows are `doc` LONGTEXT written by `stringifyJson` and read through the decoder, never a JSON
-  column. **This service never starts a reconcile by itself** (no boot call, no timer): the contract harness fails on unscripted gateway
-  calls, and the trigger lives in automation-service. The one game read the service does make by itself is the rank's walk (meta#525, `rank/`). The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); no route is `session` since meta#306 retired the live reads (the tier stays in `declaring`). Differences follow spec gate item 5 (`copy/reconcile.ts`
+  column. **The only reconcile this service starts by itself replaces the copy after a game reset** (meta#415, below); the
+  other triggers live in automation-service. The one other game read the service makes by itself is the rank's walk (meta#525, `rank/`). The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); no route is `session` since meta#306 retired the live reads (the tier stays in `declaring`). Differences follow spec gate item 5 (`copy/reconcile.ts`
   `shipFields`, `contractFields`); time-moved values are worked out at read (`copy/read.ts` `shipAt`). The tables are additive; before rolling
   forward after a rollback, truncate all five (README).
+* **A game reset and the copy** (meta#415, `copy/universe.ts`, the one place that decides it). `copy_state.reset_date` is the
+  universe the copy belongs to; a later date from `authStatus.ts` empties the copy and `last_reconciled_at` in one transaction on the
+  copy's mutex. No flag: a date without an agent is a replacement still to be done, so it outlives a failed walk and a restart,
+  and the reconcile that does it is an ordinary first load (no difference). `Copy.watchUniverse` checks at start and every 60 s,
+  and runs that reconcile with no `Authorization` (st-gateway injects the token, background). A copy never loaded is not asked
+  about. A walk during which the universe moved, or whose own status read shows a later one, stores nothing and is walked again
+  (no ledger compare for it). Keep the watch free of game calls when nothing is pending, and a status read bounded as a whole
+  (connection and body): the contract harness fails on a stray call.
 * **The money ledger** (`src/ledger/`, meta#474): one entry per movement of credits. A movement is read off the answer by its
   row in `ACTIONS` (`copy/apply.ts`, `Parts.movement`), so there is one path table; `Ledger.record` decides sign, class, ledger,
   opening and identity, and never rejects. `apply` calls it under the copy's mutex, in its own transaction before the copy's
@@ -148,7 +156,8 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
     is `unexplained`.
   - Reset: an old-universe answer received after the new universe was read replaces the stored agent until the next reconcile
     (as before the ledger).
-  - Reset with the same agent symbol and headquarters: noticed only at the next reconcile. Until then new movements go to the old
+  - Reset with the same agent symbol and headquarters: the ledger notices only at the next reconcile (after meta#415 the one
+    the copy's watch starts). Until then new movements go to the old
     ledger and stay there. Without a readable reset date, or while the ledger has no date yet, it is not noticed at all: the
     jump in credits is then one `difference`.
   - Whatever calls the game past our services (spacetraders-mcp-server) appears only as a difference.
@@ -234,7 +243,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 
 * `db`, `gateway` and `http` never import `controllers`. `db` and `gateway` never import each other; they are
   joined only in controllers, `persistence.ts` and `copy/`.
-* Only `gateway/client.ts`, `handControl.ts`, `authStatus.ts` and clerk-client make outbound HTTP calls. `authStatus.ts` is one public read per reconcile, carrying no credential, reached from `POST /copy/reconcile` only (the contract suite fails on any other call to auth-service at start or on a timer). `handControl.ts` is the autopilot gate (meta#191): one loopback GET to automation-service per operator hand trade, never carrying the caller's Authorization; it is the one read about a caller's action, so do not copy it. A new upstream call to st-gateway is a method on
+* Only `gateway/client.ts`, `handControl.ts`, `authStatus.ts` and clerk-client make outbound HTTP calls. `authStatus.ts` is one public read, carrying no credential, made by each reconcile and, only for a loaded copy, at start and every 60 s (`Copy.watchUniverse`, meta#415; the contract suite loads no copy and fails on any other call to auth-service). `handControl.ts` is the autopilot gate (meta#191): one loopback GET to automation-service per operator hand trade, never carrying the caller's Authorization; it is the one read about a caller's action, so do not copy it. A new upstream call to st-gateway is a method on
   `GatewayClient`, not a `fetch` in a handler.
 * Only `db` writes SQL. Handlers call named functions, never build queries.
 * Nothing in this module parses, decodes or logs a token, or logs the introspection secret. No JWT library is

@@ -11,11 +11,12 @@ interface State {
   contracts: Map<string, Row>;
   agent: AgentRow | null;
   reconciledAt: number | null;
+  resetDate: string | null;
   differences: Difference[];
   nextId: bigint;
 }
 
-const emptyState = (): State => ({ ships: new Map(), contracts: new Map(), agent: null, reconciledAt: null, differences: [], nextId: 1n });
+const emptyState = (): State => ({ ships: new Map(), contracts: new Map(), agent: null, reconciledAt: null, resetDate: null, differences: [], nextId: 1n });
 const cloneState = (s: State): State => ({ ...s, ships: new Map(s.ships), contracts: new Map(s.contracts), differences: [...s.differences] });
 
 export class MemoryCopyStore implements CopyStore {
@@ -62,6 +63,13 @@ export class MemoryCopyStore implements CopyStore {
     this.state.ships.clear();
     this.state.contracts.clear();
     this.state.agent = null;
+    this.state.reconciledAt = null;
+  }
+  async universe(): Promise<string | null> {
+    return this.state.resetDate;
+  }
+  async setUniverse(resetDate: string): Promise<void> {
+    this.state.resetDate = resetDate;
   }
   async lastReconciledAt(): Promise<number | null> {
     return this.state.reconciledAt;

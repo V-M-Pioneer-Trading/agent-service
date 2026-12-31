@@ -11,6 +11,8 @@
  *    is written. A row an action answered after its page was sent keeps the stored value (no difference), and so does a row the
  *    walk did not list that was answered after the walk began (bought meanwhile).
  *  - A failed walk or an upstream error changes nothing: the copy and `last_reconciled_at` stay as they were.
+ *  - The universe (universe.ts, meta#415): when the walk's end shows a later one, or one was entered while it ran, what it read
+ *    may be of the old universe. It is dropped, and the game is walked again, into the emptied copy.
  *  - After the walk the universe's reset date is asked of auth-service, and after the compare-and-write, on the same lock, the
  *    money ledger is held against the agent read (meta#474). Neither can fail the reconcile.
  */
@@ -23,6 +25,7 @@ import { instantOfDate, instantOfTime, isZeroTime, toRfc3339 } from "../db/time"
 import type { UniverseSource } from "../authStatus";
 import type { Ledger } from "../ledger";
 import type { Mutex } from "./mutex";
+import { enterUniverse } from "./universe";
 import { decodeAgent, decodeContract, decodeShip, shipAt } from "./read";
 import type { CopyStore, DifferenceKind, Kind, NewDifference, Row } from "./store";
 
@@ -130,7 +133,16 @@ export interface ReconcileDeps {
 }
 
 export async function reconcile(deps: ReconcileDeps, caller: Caller): Promise<{ lastReconciledAt: string }> {
+  for (;;) {
+    const done = await attempt(deps, caller);
+    if (done !== null) return done;
+  }
+}
+
+/** One walk and its compare-and-write; null when the universe moved on meanwhile and nothing of the walk was stored. */
+async function attempt(deps: ReconcileDeps, caller: Caller): Promise<{ lastReconciledAt: string } | null> {
   const { gateway, clock } = deps;
+  const universeBefore = await deps.store.universe();
   const walkStartedAt = clock();
   const agentSentAt = clock();
   const agent = await gateway.getMyAgent(caller);
@@ -141,12 +153,21 @@ export async function reconcile(deps: ReconcileDeps, caller: Caller): Promise<{ 
   const resetDate = await deps.universe();
   const observedAt = clock();
   const at = await deps.mutex.run(async () => {
-    const settled = await deps.store.transaction((tx) => settle(tx, { agent, agentSentAt }, ships, contracts, walkStartedAt, clock()));
+    const settled = await deps.store.transaction(async (tx) => {
+      await enterUniverse(tx, resetDate);
+      // Committed all the same: the copy stays emptied.
+      if (universeBefore !== null && (await tx.universe()) !== universeBefore) return null;
+      const now = await settle(tx, { agent, agentSentAt }, ships, contracts, walkStartedAt, clock());
+      // A first load has an agent only now.
+      await enterUniverse(tx, resetDate);
+      return now;
+    });
+    if (settled === null) return null;
     const { symbol: agentSymbol, headquarters, credits } = agent;
     await deps.ledger.compare({ agentSymbol, headquarters, credits, sentAt: agentSentAt, receivedAt: agentReceivedAt, resetDate, observedAt });
     return settled;
   });
-  return { lastReconciledAt: toRfc3339(instantOfDate(new Date(at))) };
+  return at === null ? null : { lastReconciledAt: toRfc3339(instantOfDate(new Date(at))) };
 }
 
 async function settle(
