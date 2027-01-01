@@ -280,6 +280,7 @@ export function main(env: NodeJS.ProcessEnv = process.env): void {
   const server = createHttpServer(app);
   rank.start();
   const stopUniverseWatch = copy.watchUniverse();
+  copy.start();
   history.start();
   books.start();
   server.listen(config.port, () => { console.log(`agent-service listening on :${String(config.port)}`);
@@ -294,6 +295,7 @@ export function main(env: NodeJS.ProcessEnv = process.env): void {
     console.log(`received ${signal}, shutting down`);
     rank.stop();
     stopUniverseWatch();
+    copy.stop();
     server.close(() => {
       // The ledger first: the history closes the client both use.
       ledger.stop();

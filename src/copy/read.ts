@@ -10,6 +10,7 @@ import { agentSchema, contractSchema, shipSchema, type Agent, type Contract, typ
 import { instantOfTime, isZeroTime } from "../db/time";
 import { TextAnswer } from "../http/json";
 import type { CopyStore, Row } from "./store";
+import { Behind, CopyBehind, foldSymbol, type Touched } from "./behind";
 
 /** How long a reader is told to wait before asking again when there is no copy yet. */
 export const RETRY_AFTER_SECONDS = 10;
@@ -51,8 +52,23 @@ export const decodeAgent = (doc: string): Agent => decode(agentSchema, Buffer.fr
 export class CopyReader {
   private readonly store: CopyStore;
 
-  constructor(store: CopyStore) {
+  constructor(
+    store: CopyStore,
+    private readonly behind: Behind = new Behind(),
+  ) {
     this.store = store;
+  }
+
+  /** `read`, unless what it reads may be behind an answered action; asked again after it, for one answered meanwhile. */
+  private async current<T>(of: (touched: Touched) => boolean, read: () => Promise<T>): Promise<T> {
+    await this.loaded();
+    const refuse = (): void => {
+      if (this.behind.doubted(of)) throw new CopyBehind(RETRY_AFTER_SECONDS);
+    };
+    refuse();
+    const found = await read();
+    refuse();
+    return found;
   }
 
   private async loaded(): Promise<void> {
@@ -60,9 +76,11 @@ export class CopyReader {
   }
 
   async agent(): Promise<Agent> {
-    const row = await this.store.agent();
-    if (row === null) throw new NoCopyYet();
-    return decodeAgent(row.doc);
+    return await this.current((t) => t.agent, async () => {
+      const row = await this.store.agent();
+      if (row === null) throw new NoCopyYet();
+      return decodeAgent(row.doc);
+    });
   }
 
   /** Whose game the copy is: the agent's symbol and headquarters; null while there is no copy. */
@@ -75,19 +93,19 @@ export class CopyReader {
 
   /** Every ship, in the game's order; `[]` only when the game has none. */
   async ships(now: number): Promise<Ship[]> {
-    await this.loaded();
-    return (await this.store.rows("ship")).map((row) => shipAt(decodeShip(row), now));
+    return await this.current((t) => t.ships === "all" || t.ships.length > 0, async () => (await this.store.rows("ship")).map((row) => shipAt(decodeShip(row), now)));
   }
 
   /** One ship; `null` when the copy has no such ship (the route's 404). */
   async ship(symbol: string, now: number): Promise<Ship | null> {
-    await this.loaded();
-    const row = await this.store.row("ship", symbol);
-    return row === null ? null : shipAt(decodeShip(row), now);
+    const key = foldSymbol(symbol);
+    return await this.current((t) => t.ships === "all" || t.ships.includes(key), async () => {
+      const row = await this.store.row("ship", symbol);
+      return row === null ? null : shipAt(decodeShip(row), now);
+    });
   }
 
   async contracts(): Promise<Contract[]> {
-    await this.loaded();
-    return (await this.store.rows("contract")).map(decodeContract);
+    return await this.current((t) => t.contracts, async () => (await this.store.rows("contract")).map(decodeContract));
   }
 }

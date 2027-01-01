@@ -1,8 +1,8 @@
 /**
  * @file The reconcile (meta#297): compare the copy with the game, take the game's value, and record what differed.
  *
- * The only code that reads the game for the copy, and it runs only when asked (`POST /copy/reconcile`): no reconcile starts by
- * itself (the one game read this service makes by itself is the rank's, rank/index.ts). Cost for N ships and M contracts: ceil(N/20) + ceil(M/20) + 1 requests.
+ * The only code that reads the game for the copy, and it runs when asked (`POST /copy/reconcile`) or when `Copy` asks for one
+ * (index.ts). Cost for N ships and M contracts: ceil(N/20) + ceil(M/20) + 1 requests.
  *
  *  - The agent is read first, then ships, then contracts, each list walked from `?page=1&limit=20`. The walk has no page cap and
  *    cannot loop: items are deduplicated by id, it stops at an empty page or a page that adds no new id, and when fewer distinct
@@ -24,6 +24,7 @@ import type { Agent, Contract, Ship } from "../gateway/schema";
 import { instantOfDate, instantOfTime, isZeroTime, toRfc3339 } from "../db/time";
 import type { UniverseSource } from "../authStatus";
 import type { Ledger } from "../ledger";
+import type { Behind } from "./behind";
 import type { Mutex } from "./mutex";
 import { enterUniverse } from "./universe";
 import { decodeAgent, decodeContract, decodeShip, shipAt } from "./read";
@@ -130,6 +131,8 @@ export interface ReconcileDeps {
   readonly gateway: GatewayClient;
   readonly mutex: Mutex;
   readonly clock: () => number;
+  /** Told when what a walk read is stored. */
+  readonly behind: Behind;
 }
 
 export async function reconcile(deps: ReconcileDeps, caller: Caller): Promise<{ lastReconciledAt: string }> {
@@ -163,6 +166,7 @@ async function attempt(deps: ReconcileDeps, caller: Caller): Promise<{ lastRecon
       return now;
     });
     if (settled === null) return null;
+    deps.behind.readSince(walkStartedAt);
     const { symbol: agentSymbol, headquarters, credits } = agent;
     await deps.ledger.compare({ agentSymbol, headquarters, credits, sentAt: agentSentAt, receivedAt: agentReceivedAt, resetDate, observedAt });
     return settled;
