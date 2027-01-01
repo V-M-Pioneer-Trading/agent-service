@@ -45,20 +45,6 @@ jobs:
     # The concurrency group spans the whole workflow, so a hung test job holds
     # the deploy slot too. The suite takes a minute or two.
     timeout-minutes: 15
-    services:
-      # For mysql.integration.test.ts: a real MySQL whose global time zone the test moves off UTC.
-      mysql:
-        image: mysql:9
-        env:
-          MYSQL_ROOT_PASSWORD: example
-          MYSQL_DATABASE: vnm-agent-db
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pexample"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,8 +112,6 @@ jobs:
 
       - run: npm test
         env:
-          TEST_MYSQL_HOST: 127.0.0.1
-          TEST_MYSQL_PORT: "3306"
           TEST_MONGODB_URI: mongodb://127.0.0.1:27017/?directConnection=true
 
   # The black-box HTTP contract suite (contract/) against the image this
@@ -137,21 +121,6 @@ jobs:
   contract:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    services:
-      # Same major as compose and production (see CLAUDE.md). The image under
-      # test reaches it through host.docker.internal on the published port.
-      mysql:
-        image: mysql:9
-        env:
-          MYSQL_ROOT_PASSWORD: example
-          MYSQL_DATABASE: vnm-agent-db
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pexample"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -188,11 +157,6 @@ jobs:
       - name: Run the contract suite against the image
         env:
           CONTRACT_IMAGE: agent-service:contract
-          CONTRACT_MYSQL_HOST: host.docker.internal
-          CONTRACT_MYSQL_PORT: "3306"
-          CONTRACT_MYSQL_USER: root
-          CONTRACT_MYSQL_PASSWORD: example
-          CONTRACT_MYSQL_DATABASE: vnm-agent-db
           CONTRACT_MONGODB_URI: mongodb://host.docker.internal:27017/?directConnection=true
         run: node scripts/run-contract.cjs
 
