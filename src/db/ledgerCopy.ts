@@ -144,7 +144,10 @@ interface Copied {
   readonly lastId: number;
 }
 
-async function copyTable(sql: Sql, db: Db, table: Table): Promise<Copied> {
+/** Bounds one call to MongoDB (within.ts). */
+export type Step = <T>(work: Promise<T>) => Promise<T>;
+
+async function copyTable(sql: Sql, db: Db, table: Table, step: Step): Promise<Copied> {
   const rows = db.collection<Numbered>(table.collection);
   let after = 0;
   let count = 0;
@@ -154,11 +157,13 @@ async function copyTable(sql: Sql, db: Db, table: Table): Promise<Copied> {
     const first = batch[0];
     const last = batch.at(-1);
     if (first === undefined || last === undefined) break;
-    await rows.bulkWrite(
-      batch.map((doc): AnyBulkWriteOperation<Numbered> => ({ replaceOne: { filter: { _id: doc._id }, replacement: doc, upsert: true } })),
-      { ordered: false },
+    await step(
+      rows.bulkWrite(
+        batch.map((doc): AnyBulkWriteOperation<Numbered> => ({ replaceOne: { filter: { _id: doc._id }, replacement: doc, upsert: true } })),
+        { ordered: false },
+      ),
     );
-    const found = new Map((await rows.find({ _id: { $gte: first._id, $lte: last._id } }).toArray()).map((d) => [d._id, d]));
+    const found = new Map((await step(rows.find({ _id: { $gte: first._id, $lte: last._id } }).toArray())).map((d) => [d._id, d]));
     for (const doc of batch) {
       const held = found.get(doc._id);
       if (held === undefined || comparable(held, doc) !== comparable(doc, doc)) throw new Error(`${table.name}: row ${String(doc._id)} differs between MySQL and MongoDB`);
@@ -166,12 +171,12 @@ async function copyTable(sql: Sql, db: Db, table: Table): Promise<Copied> {
     count += batch.length;
     after = last._id;
   }
-  const held = await rows.countDocuments();
+  const held = await step(rows.countDocuments());
   if (held !== count) throw new Error(`${table.name}: MongoDB holds ${String(held)} rows, MySQL ${String(count)}`);
   const sums = [];
   for (const [column, field] of table.sums) {
     const [mysql] = await sql.execute(`SELECT SUM(${column}) FROM ${table.from}`);
-    const [mongo] = await rows.aggregate<{ sum: bigint | number }>([{ $group: { _id: null, sum: { $sum: `$${field}` } } }]).toArray();
+    const [mongo] = await step(rows.aggregate<{ sum: bigint | number }>([{ $group: { _id: null, sum: { $sum: `$${field}` } } }]).toArray());
     const sum = { field, mysql: bigOrNull(mysql?.[0] ?? null) ?? 0n, mongodb: BigInt(mongo?.sum ?? 0) };
     if (sum.mysql !== sum.mongodb) throw new Error(`${table.name}: the sum of ${field} is ${String(sum.mongodb)} in MongoDB, ${String(sum.mysql)} in MySQL`);
     sums.push(sum);
@@ -184,9 +189,9 @@ const summary = (copied: readonly Copied[]): string =>
     .map((c) => [`${c.name} mysql=${String(c.mysql)} mongodb=${String(c.mongodb)}`, ...c.sums.map((s) => `${s.field}Sum mysql=${String(s.mysql)} mongodb=${String(s.mongodb)}`)].join(" "))
     .join(", ");
 
-export async function copyLedger(sql: Sql, db: Db, log: (line: string) => void): Promise<void> {
+export async function copyLedger(sql: Sql, db: Db, log: (line: string) => void, step: Step): Promise<void> {
   const markers = db.collection<Marker>(MARKERS);
-  const marker = await markers.findOne({ _id: LEDGER_MARKER });
+  const marker = await step(markers.findOne({ _id: LEDGER_MARKER }));
   if (marker?.copiedAt !== undefined) {
     log(`ledger already copied from MySQL at ${marker.copiedAt.toISOString()} (${marker.summary ?? ""}): nothing to copy`);
     return;
@@ -194,18 +199,18 @@ export async function copyLedger(sql: Sql, db: Db, log: (line: string) => void):
   const started = Date.now();
   if (marker === null) {
     for (const table of TABLES) {
-      if ((await db.collection(table.collection).countDocuments({}, { limit: 1 })) > 0) throw new Error(`the collection ${table.collection} is not empty: the ledger is not copied over it`);
+      if ((await step(db.collection(table.collection).countDocuments({}, { limit: 1 }))) > 0) throw new Error(`the collection ${table.collection} is not empty: the ledger is not copied over it`);
     }
-    await markers.insertOne({ _id: LEDGER_MARKER, startedAt: new Date() });
+    await step(markers.insertOne({ _id: LEDGER_MARKER, startedAt: new Date() }));
   }
   const copied: Copied[] = [];
-  for (const table of TABLES) copied.push(await copyTable(sql, db, table));
+  for (const table of TABLES) copied.push(await copyTable(sql, db, table, step));
   // Numbers go on after the highest one MySQL gave.
   const counters = db.collection<{ _id: CounterName; seq: number }>(COUNTERS);
   for (const [counter, name] of [["ledger", "ledgers"], ["ledgerEntry", "entries"], ["ledgerCycle", "cycles"]] as const) {
-    await counters.updateOne({ _id: counter }, { $max: { seq: copied.find((c) => c.name === name)?.lastId ?? 0 } }, { upsert: true });
+    await step(counters.updateOne({ _id: counter }, { $max: { seq: copied.find((c) => c.name === name)?.lastId ?? 0 } }, { upsert: true }));
   }
   const done = summary(copied);
-  await markers.updateOne({ _id: LEDGER_MARKER }, { $set: { copiedAt: new Date(), summary: done } });
+  await step(markers.updateOne({ _id: LEDGER_MARKER }, { $set: { copiedAt: new Date(), summary: done } }));
   log(`ledger copied from MySQL in ${String(Date.now() - started)} ms: ${done}; all rows match field for field`);
 }

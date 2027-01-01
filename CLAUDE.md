@@ -139,8 +139,9 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   and are folded there, not summed in SQL (one statement was six times slower on a week, and the rule stays in one place).
   A week's ledger is some hundred milliseconds of work on the event loop the ship actions use (meta#524), so its rows are
   mapped, folded and written to text in steps (`ledger/steps.ts`, `STEP_ITEMS` to a turn), and there is one answer per window:
-  callers share the read that waits or runs, and its bytes are served again for `ROUTES_KEPT_MS` (5 s; `end` says when it was
-  worked out). It is for one agent and one current ledger, looked up through the store's interface on every call (once for all
+  callers share the read that waits or runs, and its bytes are served again for `KEPT_MS` (10 s, `http/sharedReads.ts`;
+  `ROUTES_KEPT_MS`, 5 s, for a store without `version`; `end` says when it was
+  worked out). It is for one agent and one current ledger, which with a store that has `version` is a matter of writes, else is looked up on every call (once for all
   who ask at the same moment), so a reset is never answered from before it. A failed read is not kept.
   So at most three are queued. One who joins counts against
   `MAX_WAITING_READS` like a waiting read (else 503), and the answer is written to JSON once, inside the read: every caller
@@ -204,10 +205,15 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   its outcome. `transaction` is for writes (it stands in the writers' line), `snapshot` for reads. A transaction's function
   may run again. Entry and ledger ids are numbers from `counters`, taken in the same transaction, and go on from MySQL's
   highest. `SqlLedgerStore` and `SqlRankStore` are no longer used by the service; they go with MySQL.
-  **What a read moves is limited** (the cluster caps its transfer): the client compresses (zlib), sums are aggregations, and
+  **A store call may never end** (`db/within.ts`): the writers' line, the copy's queue (`APPLY_WAIT_MS`) and the one-off
+  copy each have their own limit, and a booking the store did not take is held and written again (`Ledger`), which is safe
+  only because a movement has one key per ledger. **No wire compression**: with it a dropped connection hangs the call.
+  **What a read moves is limited** (the cluster caps its transfer): sums are aggregations, and
   `routeEntries`/`routeCycles` answer from an in-process mirror of the current ledger that asks for `_id` after the last one
   seen. That is sound only because entries and cycles are never changed or deleted and take their numbers inside the
-  transaction that adds them; keep both true. Never a cache that answers without asking. A read that would move rows with
+  transaction that adds them; keep both true. Identical earnings, route and rank reads share an answer (`SharedReads`) that
+  the store's `version` drops at every write, so **every write must go through `LedgerDatabase.write`**; another writer on
+  this database would make answers stale for `KEPT_MS`. A read that would move rows with
   the ledger's size needs a bound in `ledgerTransfer.integration.test.ts`.
 * **The server** is `http.createServer` with `connectionsCheckingInterval: 1000` (Node's default of 30 s
   makes the 10 s header timeout 10 to 40 s) and `headersTimeout`/`requestTimeout`; an answer that leaves the

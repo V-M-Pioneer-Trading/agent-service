@@ -258,11 +258,13 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   let app: ReturnType<typeof createApp>;
   let rank: Rank;
   let copy: Copy;
+  let ledger: Ledger;
   try {
     const gateway = new GatewayClient(config.gatewayProxyUrl);
     const ledgerStore = new MongoLedgerStore(books);
     const universe = createUniverseSource(statusUrlFrom(config.introspection.url), STATUS_TIMEOUT_MS, (dates) => rank.observe(dates));
-    copy = new Copy({ store: new MongoCopyStore(books), ledger: new Ledger(ledgerStore, (line) => { console.error(line); }), universe, gateway });
+    ledger = new Ledger(ledgerStore, (line) => { console.error(line); });
+    copy = new Copy({ store: new MongoCopyStore(books), ledger, universe, gateway });
     rank = new Rank({ store: new MongoRankStore(books), gateway, ourSymbol: async () => (await copy.read.owner())?.symbol ?? null });
     app = createApp({
       corsAllowedOrigin: config.corsAllowedOrigin,
@@ -302,6 +304,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
     stopUniverseWatch();
     server.close(() => {
       // The ledger first: the history closes the client both use.
+      ledger.stop();
       void books.stop().then(() => Promise.allSettled([history.stop(), sql.close()])).then(() => process.exit(0));
     });
     server.closeIdleConnections();
