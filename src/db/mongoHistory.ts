@@ -80,10 +80,18 @@ async function put(db: Db, { collection, doc }: Row): Promise<void> {
 }
 
 /**
- * Whether the same row may be taken later: the ledger's test, and a lookup of the store's address that failed (a system
- * error, which the driver passes on as it is). Anything else, known or not, would hold up every row behind this one.
+ * The server's codes for a node that is not (or no longer) primary, is recovering or shuts down: the driver's state-change
+ * errors, whose list it does not export. A label says so only on a write, not on an interrupted `createIndexes`.
  */
-const passes = (err: unknown): boolean => storeAway(err) || (typeof err === "object" && err !== null && "syscall" in err);
+const STATE_CHANGE_CODES: ReadonlySet<unknown> = new Set([91, 189, 10058, 10107, 11600, 11602, 13435, 13436]);
+
+/**
+ * Whether the same row may be taken later: the ledger's test, a state change of the store, and a lookup of its address that
+ * failed (a system error, which the driver passes on as it is). Anything else, known or not, would hold up every row behind
+ * this one.
+ */
+const passes = (err: unknown): boolean =>
+  storeAway(err) || (err instanceof MongoServerError && STATE_CHANGE_CODES.has(err.code)) || (typeof err === "object" && err !== null && "syscall" in err);
 
 export class MongoHistoryStore implements HistoryStore {
   private readonly held: HeldQueue<Row>;

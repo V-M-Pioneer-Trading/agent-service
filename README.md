@@ -344,7 +344,7 @@ so a write that did land is not added twice and a list shows the rows in the ord
 row joins them without being tried: the trade answers at once, and a delivery record answers 500 although its row is kept, so
 sending it again makes a second row. The log of the failed write says `the row is kept and stored later` or `the row is
 dropped`; only a dropped one is to be written again by hand. A row is tried again only after an error that can pass (the
-store away or not answering in time, its address not looked up). A row the store refuses for good, or fails with any other
+store away or not answering in time, changing its primary or shutting down, its address not looked up). A row the store refuses for good, or fails with any other
 error, is dropped at once, on the first try or a later one, and the rows behind it go on. Such a row and one more than 500
 are logged as `history: dropped, …` with the row, and health adds `"lostHistoryRows": <number dropped since the start>` until a restart. A restart loses the waiting
 rows: a stop logs each (`history: lost at the stop: …`), a killed process does not, and their rows are then only in the log
