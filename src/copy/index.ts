@@ -71,6 +71,11 @@ export class Copy {
   }
 
   /** Never rejects. */
+  /** Resolves when what was in line for the copy by now is done, also what an `apply` no longer waits for. */
+  idle(): Promise<void> {
+    return this.mutex.run(() => Promise.resolve());
+  }
+
   apply(input: ApplyInput): Promise<void> {
     return this.applier.apply(input);
   }

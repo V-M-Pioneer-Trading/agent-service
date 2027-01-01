@@ -4,10 +4,11 @@
  * so the rows come with their ids, and new ids go on after MySQL's highest one. Only reads MySQL. Gone with MySQL.
  */
 
+import { byBytes } from "./byBytes";
 import type { Db } from "mongodb";
 import { DIFFERENCES, type DifferenceDoc } from "./copyCollections";
 import { COUNTERS, type CounterName } from "./ledgerCollections";
-import { BATCH, MARKERS, type Step } from "./ledgerCopy";
+import { MARKERS, type Step } from "./ledgerCopy";
 import { asText, type Sql } from "./sql";
 import { fromDatetime } from "./time";
 import type { DifferenceKind } from "../copy/store";
@@ -29,9 +30,7 @@ export async function copyDifferences(sql: Sql, db: Db, log: (line: string) => v
   );
   const collection = db.collection<DifferenceDoc>(DIFFERENCES);
   // By id, so that a half copy is written over.
-  for (let first = 0; first < docs.length; first += BATCH) {
-    await step(collection.bulkWrite(docs.slice(first, first + BATCH).map((d) => ({ replaceOne: { filter: { _id: d._id }, replacement: d, upsert: true } }))));
-  }
+  for (const run of byBytes(docs.map((d) => ({ replaceOne: { filter: { _id: d._id }, replacement: d, upsert: true } })))) await step(collection.bulkWrite(run));
   const highest = docs.at(-1)?._id ?? 0;
   const copied = await step(collection.countDocuments({ _id: { $lte: highest } }));
   if (copied !== docs.length) throw new Error(`differences: mysql=${String(docs.length)} mongodb=${String(copied)}: not copied`);

@@ -4,13 +4,13 @@
  * nothing is copied over a store that holds something, and a booking that arrives while the copy runs is made after it.
  */
 
-import type { MongoClient } from "mongodb";
+import { BSON, MongoClient } from "mongodb";
 import request from "supertest";
 import { COUNTERS, CYCLES, ENTRIES, LEDGERS, RANK } from "../db/ledgerCollections";
 import { LEDGER_MARKER, MARKERS } from "../db/ledgerCopy";
 import { LedgerDatabase } from "../db/ledgerDatabase";
 import { migrate } from "../db/migrate";
-import { openMongo } from "../db/mongo";
+import { mongoTarget, openMongo } from "../db/mongo";
 import { MysqlSql, type Sql, type SqlValue } from "../db/sql";
 import { Earnings } from "../ledger/earnings";
 import { MongoLedgerStore } from "../ledger/mongoStore";
@@ -200,6 +200,22 @@ async function answers(store: LedgerStore, ranks: RankStore): Promise<[string, n
     const [sum] = await sql.execute("SELECT SUM(amount) FROM ledger_entry");
     expect(lines[0]).toContain(`amountSum mysql=${String(sum?.[0])} mongodb=${String(sum?.[0])}`);
     expect(statements.filter((s) => !s.startsWith("SELECT "))).toEqual([]);
+  });
+
+  it("sends no command of 64 KB, which could hang for ever", async () => {
+    const sizes: number[] = [];
+    const target = mongoTarget({ srvHost: "", uri: uri ?? "" });
+    const watched = new MongoClient(target?.url ?? "", { ...target?.options, monitorCommands: true });
+    watched.on("commandStarted", (e) => sizes.push(BSON.calculateObjectSize(e.command)));
+    try {
+      const db = new LedgerDatabase(watched, sql, (l) => log.push(l), DB);
+      await db.read(() => Promise.resolve());
+      await db.stop();
+    } finally {
+      await watched.close();
+    }
+    expect(sizes.length).toBeGreaterThan(5);
+    expect(Math.max(...sizes)).toBeLessThan(48 * 1024);
   });
 
   it("keeps every entry and ledger as it was", async () => {

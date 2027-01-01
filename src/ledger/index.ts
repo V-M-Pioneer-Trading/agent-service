@@ -147,6 +147,7 @@ export class Ledger {
   private timer: NodeJS.Timeout | undefined;
   private draining = false;
   private stopped = false;
+  private droppedCount = 0;
 
   constructor(store: LedgerStore, log: (line: string) => void, retryMs: number = HELD_RETRY_MS) {
     this.store = store;
@@ -173,6 +174,16 @@ export class Ledger {
     }
   }
 
+  /** Bookings the store has not taken yet. */
+  get waiting(): number {
+    return this.held.length;
+  }
+
+  /** Bookings given up since the start because too many were waiting; health tells it. */
+  get dropped(): number {
+    return this.droppedCount;
+  }
+
   /** Ends the retries and names what is lost with them. */
   stop(): void {
     this.stopped = true;
@@ -183,6 +194,7 @@ export class Ledger {
   /** Writing it again is safe: a movement has one key in its ledger, and one that did land is not added twice. */
   private hold(movement: Recorded): void {
     if (this.held.length >= MAX_HELD_BOOKINGS) {
+      this.droppedCount++;
       this.log(`ledger: dropped, ${String(MAX_HELD_BOOKINGS)} bookings are waiting already: ${named(movement)}`);
       return;
     }
@@ -204,7 +216,8 @@ export class Ledger {
     let stored = 0;
     for (let next = this.held[0]; next !== undefined && !this.stopped; next = this.held[0]) {
       try {
-        await this.write(next);
+        // Patient: held against the callers' limit, a store that is only slow would never get past the first one.
+        await this.write(next, true);
         stored++;
       } catch (err) {
         if (this.store.retryable?.(err) === true) break;
@@ -246,7 +259,7 @@ export class Ledger {
     }
   }
 
-  private async write(m: Recorded): Promise<bigint | null> {
+  private async write(m: Recorded, patient = false): Promise<bigint | null> {
     const { symbol, headquarters, credits } = m.agent;
     if (symbol === "" || headquarters === "") {
       if (m.price !== 0n) this.log(`ledger: no entry for a ${m.type}: the answer names no agent or no headquarters`);
@@ -303,6 +316,6 @@ export class Ledger {
       const settled = { ...now, accountedCredits: accountedCredits + (difference ?? 0n) };
       if (!opens && settled.endedAt === null && confirmsItself(m, settled.accountedCredits)) return settled.accountedCredits;
       return await vouched(tx, settled, m, difference !== null);
-    });
+    }, patient);
   }
 }

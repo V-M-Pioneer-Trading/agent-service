@@ -33,7 +33,7 @@ flowchart LR
     gateway["st-gateway<br/>shared rate budget"]
     st["SpaceTraders API"]
     mongo[("MongoDB<br/>history, ledger, rank,<br/>stored copy")]
-    mysql[("MySQL<br/>stored copy")]
+    mysql[("MySQL<br/>read once, until removed")]
     auth["auth-service<br/>POST /auth/v1/introspect"]
 
     browser -->|"Clerk session<br/>(human)"| router
@@ -242,7 +242,7 @@ they are not part of the resource API's compatibility surface.
 | GET | `/earnings?hours=` | public | The fleet over time: one-hour buckets, newest first, and their total (meta#475) |
 | GET | `/earnings/ships?hours=`, `/earnings/kinds?hours=` | public | Per ship and per kind of work over a window |
 | GET | `/earnings/contracts`, `/earnings/cycle?cycle=` | public | Per contract, and what one cycle label earned and spent |
-| GET | `/earnings/routes?window=1h\|6h\|reset` | public | Per route: money, finished cycles and their average time, in steps (meta#492); one answer per window, served again for up to 10 s, until the next write (meta#524, meta#574) |
+| GET | `/earnings/routes?window=1h\|6h\|reset` | public | Per route: money, finished cycles and their average time, in steps (meta#492); one answer per window, served again for up to 30 s, until the next write (meta#524, meta#574) |
 | POST | `/earnings/cycles` | `fleet:control` | Report of a finished work cycle: label and route headers, body `startedAt` |
 | GET | `/copy` | public | How the stored copy stands: `{ lastReconciledAt, reconciling, startedAt, latestDifferenceId }` |
 | GET | `/copy/agent`, `/copy/ships`, `/copy/ships/{shipSymbol}`, `/copy/contracts` | public | The stored copy (`Agent`, `Ship`, `Contract`), never a call to the game; 503 + `Retry-After: 10` before the first reconcile |
@@ -359,9 +359,9 @@ cycles in memory (some tens of MB at most), filled by the first routes read afte
 has not seen.
 
 Identical earnings, route and rank reads share one answer (`http/sharedReads.ts`): those that arrive together wait for one
-read of the store, and it is given again for at most 10 s. Every write to the store drops it (a booking, a settled read, a
+read of the store, and it is given again for at most 30 s. Every write to the store drops it (a booking, a settled read, a
 cycle report, a rank walk; not the stored copy's own writes, which change no money), and so does another agent, so no answer is older than the last write; its time window can end
-up to 10 s in the past. This service is the only writer. A failed read is not kept. The traffic is not compressed: with
+up to 30 s in the past. This service is the only writer. A failed read is not kept. The traffic is not compressed: with
 compression the driver can leave a call waiting for ever when a connection drops.
 
 With MongoDB away a booking or a reconcile waits at most 3 s and a read at most 10 s. The 3 s are for waiting in line and
@@ -374,20 +374,24 @@ call fails after 2 s until the service is restarted; nothing restarts it by itse
 `"store": "unavailable"`.
 
 A booking the store did not take is kept in memory, at most 500, and stored in the order it came, every 5 s until the store
-takes it; a booking already there is not added twice. While any wait, a reconcile does not compare the ledger with the game
-(`ledger: not compared with the game …`). One more than 500 is dropped and logged. A restart loses the waiting ones and logs
+takes it; a booking already there is not added twice. Such a retry has no caller waiting and is not held to the 3 s, so a store that is only slow gets through them one by one. While any wait, a reconcile does not compare the ledger with the game
+(`ledger: not compared with the game …`). One more than 500 is dropped: logged with its type, amount, time and ship, and health adds `"lostBookings": <number dropped since the start>` until a restart. A restart loses the waiting ones and logs
 each (`ledger: lost at the stop: …`); the first reconcile after it books what is missing as one `difference`, without
 type, ship or label.
 
 ### The stored copy
 
 Game data is kept on our side and SpaceTraders is called only when required (meta#297). Ships, contracts and the
-agent are stored in MySQL (`src/copy/`), kept current from the answers of actions (`POST /copy/apply`, and this service's own
+agent are stored in MongoDB (`src/copy/`), kept current from the answers of actions (`POST /copy/apply`, and this service's own
 accept, fulfil, purchase ship, purchase and sell cargo), and corrected by a **reconcile**: the agent, then ships and
 contracts walked at `?page=k&limit=20`, compared with the copy, the game's value taken, one difference recorded per ship,
 contract or agent that differed. A reconcile costs ceil(ships/20) + ceil(contracts/20) + 1 requests (17 for 60 ships and 250
 contracts); the walk has no page cap and ends itself (ids deduplicated, a page with nothing new, the latest `meta.total`), and
 when it falls short of the total the reconcile fails and writes nothing.
+
+A process keeps the copy it has read. This service is the only writer, so until it writes again a read is answered from
+memory and moves nothing; after a write only the rows written since are fetched. It asks the store again at least once a
+minute, so a database emptied or restored by hand is seen within that.
 
 automation-service's check loop and the operator's button call `POST /copy/reconcile`, the only route that reads the game for
 the copy; the `/copy` reads never do (the live read routes were retired in meta#306). The one reconcile this service starts by

@@ -8,6 +8,7 @@
  */
 
 import type { AnyBulkWriteOperation, Db, Document } from "mongodb";
+import { byBytes } from "./byBytes";
 import { COUNTERS, CYCLES, ENTRIES, LEDGERS, RANK, type CounterName } from "./ledgerCollections";
 import { asText, type Sql, type SqlRow } from "./sql";
 import { fromDatetime } from "./time";
@@ -157,12 +158,8 @@ async function copyTable(sql: Sql, db: Db, table: Table, step: Step): Promise<Co
     const first = batch[0];
     const last = batch.at(-1);
     if (first === undefined || last === undefined) break;
-    await step(
-      rows.bulkWrite(
-        batch.map((doc): AnyBulkWriteOperation<Numbered> => ({ replaceOne: { filter: { _id: doc._id }, replacement: doc, upsert: true } })),
-        { ordered: false },
-      ),
-    );
+    const writes = batch.map((doc): AnyBulkWriteOperation<Numbered> => ({ replaceOne: { filter: { _id: doc._id }, replacement: doc, upsert: true } }));
+    for (const run of byBytes(writes)) await step(rows.bulkWrite(run, { ordered: false }));
     const found = new Map((await step(rows.find({ _id: { $gte: first._id, $lte: last._id } }).toArray())).map((d) => [d._id, d]));
     for (const doc of batch) {
       const held = found.get(doc._id);

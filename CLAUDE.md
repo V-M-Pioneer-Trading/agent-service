@@ -85,8 +85,9 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   store's own objects. **The only reconcile this service starts by itself replaces the copy after a game reset** (meta#415, below); the
   other triggers live in automation-service. The one other game read the service makes by itself is the rank's walk (meta#525, `rank/`). The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); no route is `session` since meta#306 retired the live reads (the tier stays in `declaring`). Differences follow spec gate item 5 (`copy/reconcile.ts`
   `shipFields`, `contractFields`); time-moved values are worked out at read (`copy/read.ts` `shipAt`). The copy is in MongoDB (`copy/mongoStore.ts`, meta#574; `SqlCopyStore` is unused and goes
-  with MySQL): a version in the state document lets a process serve what it holds after asking, so **every write of the copy
-  goes through `transaction`**, which bumps it; a row written without it is never seen. Rollback: see README.
+  with MySQL): a process serves what it holds, asking nothing, until it next writes the copy (`LedgerDatabase.copyVersion`), and asks
+  again every `ASK_AGAIN_MS` (60 s) at the latest; then the version in the state document says what is new. So **every write
+  of the copy goes through `transaction`**, which bumps both; a row written without it is never seen. Rollback: see README.
 * **A game reset and the copy** (meta#415, `copy/universe.ts`, the one place that decides it). The state's reset date is the
   universe the copy belongs to; a later date from `authStatus.ts` empties the copy and `last_reconciled_at` in one transaction on the
   copy's mutex. No flag: a date without an agent is a replacement still to be done, so it outlives a failed walk and a restart,
@@ -139,7 +140,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   and are folded there, not summed in SQL (one statement was six times slower on a week, and the rule stays in one place).
   A week's ledger is some hundred milliseconds of work on the event loop the ship actions use (meta#524), so its rows are
   mapped, folded and written to text in steps (`ledger/steps.ts`, `STEP_ITEMS` to a turn), and there is one answer per window:
-  callers share the read that waits or runs, and its bytes are served again for `KEPT_MS` (10 s, `http/sharedReads.ts`;
+  callers share the read that waits or runs, and its bytes are served again for `KEPT_MS` (30 s, `http/sharedReads.ts`;
   `ROUTES_KEPT_MS`, 5 s, for a store without `version`; `end` says when it was
   worked out). It is for one agent and one current ledger, which with a store that has `version` is a matter of writes, else is looked up on every call (once for all
   who ask at the same moment), so a reset is never answered from before it. A failed read is not kept.

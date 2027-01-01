@@ -97,6 +97,8 @@ const neverEnds = (real: MongoClient, times: number): MongoClient => {
 
   it("frees the writers' line, and says so", async () => {
     const db = connect(client(uri ?? ""));
+    // Ready first: under load, waiting for the copy could eat the caller's 3 s before the call starts.
+    await db.write(() => Promise.resolve());
     await expect(db.write(() => new Promise(() => undefined))).rejects.toThrow("no end within");
     await expect(db.write(() => Promise.resolve("next"))).resolves.toBe("next");
     expect(log.filter((l) => l.includes("no end within"))).toHaveLength(1);
@@ -176,6 +178,46 @@ const neverEnds = (real: MongoClient, times: number): MongoClient => {
       }
     } finally {
       await proxy.close();
+    }
+  });
+});
+
+/** Every transaction here takes longer than a caller waits: the store works, only slowly (meta#574). */
+(uri === undefined ? describe.skip : describe)("a store that is slow", () => {
+  jest.setTimeout(150_000);
+  const NAME = "agent-slow-test";
+  const PACKET_MS = 700;
+
+  it.each([["stays slow", false], ["is fast again", true]])("stores every booking once and in order while it %s", async (_when, recovers) => {
+    const name = `${NAME}-${String(recovers)}`;
+    const proxy = await mongoProxy(new URL(uri ?? ""));
+    const own = client(proxy.url);
+    const admin = new MongoClient(uri ?? "", { runtimeAdapters: { os } });
+    const log: string[] = [];
+    const database = new LedgerDatabase(own, new FakeSql(), (l) => log.push(l), name);
+    const ledger = new Ledger(new MongoLedgerStore(database), (l) => log.push(l), 200);
+    const stored = async (): Promise<number[]> =>
+      (await admin.db(name).collection("ledgerEntries").find({}, { sort: { _id: 1 } }).toArray()).map((e) => Number(e.units));
+    try {
+      await database.read(() => Promise.resolve());
+      proxy.slow(PACKET_MS);
+      for (const n of [1, 2, 3, 4]) expect(await ledger.record({ ...sale(n), units: BigInt(n) })).toBeNull();
+      if (recovers) proxy.slow(0);
+      const end = Date.now() + (recovers ? 20_000 : 90_000);
+      while (Date.now() < end && !log.some((l) => l.includes(" 0 still waiting"))) await pause(500);
+      expect(await stored()).toEqual([1, 2, 3, 4]);
+      proxy.slow(0);
+      // Nothing is left waiting: a new booking is written directly again.
+      expect(await ledger.record({ ...sale(5), units: 5n })).not.toBeNull();
+      expect(await stored()).toEqual([1, 2, 3, 4, 5]);
+    } finally {
+      ledger.stop();
+      proxy.slow(0);
+      await database.stop();
+      await own.close();
+      await proxy.close();
+      await admin.db(name).dropDatabase();
+      await admin.close();
     }
   });
 });

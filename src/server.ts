@@ -7,7 +7,7 @@ import {
 } from "@v-m-pioneer-trading/clerk-client";
 import http from "node:http";
 import express, { type ErrorRequestHandler, type Request, type Response } from "express";
-import { COPY_LOCAL, EARNINGS_LOCAL, STORE_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL, RANK_LOCAL, RANK_READS_LOCAL, COPY_READS_LOCAL, HISTORY_READS_LOCAL, SERVICE_EARNINGS_LOCAL } from "./controllers/support";
+import { COPY_LOCAL, EARNINGS_LOCAL, STORE_LOCAL, LOST_BOOKINGS_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL, RANK_LOCAL, RANK_READS_LOCAL, COPY_READS_LOCAL, HISTORY_READS_LOCAL, SERVICE_EARNINGS_LOCAL } from "./controllers/support";
 import { Copy } from "./copy";
 import { MongoCopyStore } from "./copy/mongoStore";
 import type { HistoryStore } from "./db/history";
@@ -118,6 +118,8 @@ export interface AppDeps {
   readonly rank: Rank;
   /** Whether MongoDB answered the last thing the ledger asked of it; health says when it did not. Yes if not given. */
   readonly storeReachable?: () => boolean;
+  /** Bookings the ledger has given up since the start; health tells it. None if not given. */
+  readonly lostBookings?: () => number;
   /** Where the autopilot gate gets its verdict (handControl.ts); automation-service on its default address if not given. */
   readonly verdictSource?: VerdictSource;
   /** Where a failed best-effort write is logged; the console's error stream if not given. */
@@ -162,6 +164,7 @@ export function createApp(deps: AppDeps) {
   app.locals[SERVICE_EARNINGS_LOCAL] = deps.earnings.apart();
   app.locals[RANK_LOCAL] = deps.rank;
   app.locals[STORE_LOCAL] = deps.storeReachable ?? (() => true);
+  app.locals[LOST_BOOKINGS_LOCAL] = deps.lostBookings ?? (() => 0);
   app.locals[RANK_READS_LOCAL] = new ReadQueue("rank");
   app.locals[HAND_CONTROL_LOCAL] = deps.verdictSource ?? createFetchVerdict(DEFAULT_AUTOMATION_URL);
   app.locals[ERROR_LOG_LOCAL] = deps.errorLog ?? ((line: string) => { console.error(line); });
@@ -276,6 +279,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
       verdictSource: createFetchVerdict(config.automationServiceUrl),
       history,
       storeReachable: () => books.reachable(),
+      lostBookings: () => ledger.dropped,
       log: (line) => { console.log(line); },
     });
   } catch (err) {

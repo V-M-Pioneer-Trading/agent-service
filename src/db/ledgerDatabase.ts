@@ -46,6 +46,8 @@ export class LedgerDatabase {
   private stopped = false;
   private changes = 0;
 
+  private copyChanges = 0;
+
   /** `client` is null when no setting is usable: every call then fails at once. */
   constructor(
     private readonly client: MongoClient | null,
@@ -66,6 +68,11 @@ export class LedgerDatabase {
   /** Rises when a write starts and again when it ends, however late: what was read before is then no longer the store. */
   version(): number {
     return this.changes;
+  }
+
+  /** The same for the stored copy's own writes: between two of them the copy is as it was. */
+  copyVersion(): number {
+    return this.copyChanges;
   }
 
   /** Whether the last thing asked of the store was answered. */
@@ -129,11 +136,14 @@ export class LedgerDatabase {
     return this.bounded(READ_DEADLINE_MS, null, async () => fn(await this.copied()));
   }
 
-  /** `what` names the write in the log when it ends past its deadline. */
-  write<T>(fn: (db: Db) => Promise<T>, what = "ledger"): Promise<T> {
+  /**
+   * `what` names the write in the log when it ends past its deadline. `patient`: nobody is waiting for the answer, so only
+   * a call the driver never ends is given up.
+   */
+  write<T>(fn: (db: Db) => Promise<T>, what = "ledger", patient = false): Promise<T> {
     if (this.client === null) return Promise.reject(new Error("no usable MongoDB setting"));
     const state = { what, sent: false, withdrawn: false };
-    return this.bounded(DEADLINE_MS, state, () =>
+    return this.bounded(patient ? 2 * this.stuckMs : DEADLINE_MS, state, () =>
       this.writes.run(async () => {
         // Its failure is `start`'s to report; this write waits for the run that succeeds.
         this.copied().catch(() => undefined);
@@ -143,23 +153,25 @@ export class LedgerDatabase {
         // The copy's own writes change no money, and come with every action of a ship: they drop no shared answer. Whose
         // money an answer is goes into its key (ledger/earnings.ts).
         const counts = what !== "copy";
-        if (counts) this.changes++;
-        const call = fn(db).finally(() => {
+        const wrote = (): void => {
           if (counts) this.changes++;
-        });
+          else this.copyChanges++;
+        };
+        wrote();
+        const call = fn(db).finally(wrote);
         return await within(call, this.stuckMs, `${what} write`, this.log);
       }),
     );
   }
 
   /** `fn` in one transaction: it sees one state, and what it wrote is there as a whole or not at all. It may run again. */
-  transaction<T>(kind: "read" | "write", fn: (db: Db, session: ClientSession) => Promise<T>, what?: string): Promise<T> {
+  transaction<T>(kind: "read" | "write", fn: (db: Db, session: ClientSession) => Promise<T>, what?: string, patient = false): Promise<T> {
     const run = (db: Db): Promise<T> => {
       // Never: `read` and `write` have refused without a client.
       if (this.client === null) throw new Error("no usable MongoDB setting");
       return this.client.withSession((session) => session.withTransaction(() => fn(db, session), { readConcern: new ReadConcern("snapshot"), writeConcern: new WriteConcern("majority") }));
     };
-    return kind === "read" ? this.read(run) : this.write(run, what);
+    return kind === "read" ? this.read(run) : this.write(run, what, patient);
   }
 
   /** `write` is null for a read. */

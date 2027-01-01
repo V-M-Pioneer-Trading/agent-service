@@ -169,7 +169,8 @@ async function seed(admin: MongoClient): Promise<void> {
         await tx.setLastReconciledAt(now);
       }),
     );
-    for (const bytes of Object.values(reads)) expect(bytes).toBeLessThan(2_000);
+    // Nothing was written in between: nothing is asked.
+    for (const bytes of Object.values(reads)) expect(bytes).toBe(0);
     expect(applied).toBeLessThan(15_000);
     expect(after).toBeLessThan(15_000);
     expect(reconciled).toBeLessThan(15_000);
