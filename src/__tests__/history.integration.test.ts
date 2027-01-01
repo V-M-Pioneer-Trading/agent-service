@@ -8,6 +8,7 @@ import { MongoHistoryStore } from "../db/mongoHistory";
 import { instantOfTime } from "../db/time";
 import { GatewayClient } from "../gateway/client";
 import { createTestApp, stubCentre } from "../testSupport/createTestApp";
+import { mongoProxy } from "../testSupport/mongoProxy";
 import { FakeGame } from "../testSupport/fakeGame";
 import { MemoryHistoryStore } from "../testSupport/memoryHistory";
 
@@ -144,13 +145,16 @@ describe("the history in memory", () => {
     const url = await game.listen();
     game.script["POST /proxy/my/ships/S-1/sell"] = SALE;
     const logged: string[] = [];
-    const history = make(logged);
+    // This store alone is slowed: a lock on the server would stop every other test file's writes too, and queues behind the
+    // locks ledgerStuck's cut transactions leave, for longer than this test may run.
+    const proxy = await mongoProxy(new URL(settings.uri));
+    const history = new MongoHistoryStore(openMongo({ srvHost: "", uri: proxy.url }, () => undefined), (l) => logged.push(l), DATABASE);
+    stores.push(history);
     const { app } = createTestApp({ history, gateway: new GatewayClient(`${url}/proxy`), errorLog: (l) => logged.push(l) }, stubCentre(WRITER));
-    const admin = new MongoClient(settings.uri, { runtimeAdapters: { os } });
     try {
-      // Connected and indexed before the store stops taking writes.
+      // Connected and indexed before the store turns slow.
       expect(await history.listTransactions({ shipSymbol: "", type: null, limit: 1 })).toEqual([]);
-      await admin.db("admin").command({ fsync: 1, lock: true });
+      proxy.slow(4000);
       try {
         const started = Date.now();
         const sale = await request(app).post("/api/agent/v1/ships/S-1/sell").set("Authorization", "Bearer t").send('{"symbol":"IRON","units":1}');
@@ -158,12 +162,13 @@ describe("the history in memory", () => {
         expect(Date.now() - started).toBeLessThan(5000);
         expect(logged.join("\n")).toMatch(/failed to persist SELL transaction for S-1: .*"totalPrice":"1"/);
       } finally {
-        await admin.db("admin").command({ fsyncUnlock: 1 });
+        proxy.slow(0);
       }
       while (!logged.some((l) => l.startsWith("history write landed"))) await new Promise((r) => setTimeout(r, 50));
       expect(await documents("transactions")).toHaveLength(1);
     } finally {
-      await admin.close();
+      await history.stop();
+      await proxy.close();
       await game.close();
     }
   }, 60_000);
