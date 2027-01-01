@@ -12,6 +12,7 @@
  */
 
 import { byBytes } from "../db/byBytes";
+import { foldSymbol } from "./behind";
 import type { AnyBulkWriteOperation, ClientSession, Db } from "mongodb";
 import { COPY_AGENT, COPY_CONTRACTS, COPY_STATE, DIFFERENCES, SHIPS, type CopyAgentDoc, type CopyRowDoc, type CopyStateDoc, type DifferenceDoc } from "../db/copyCollections";
 import { integer, text } from "../db/columns";
@@ -29,7 +30,7 @@ const KEPT_PAGES = 20;
 const EMPTY: CopyStateDoc = { _id: 1, version: 0, reloadVersion: 0, reconciledAt: null, resetDate: null };
 
 /** How a symbol or an id is compared: without regard to case or accents, as MySQL's default collation did. */
-const fold = (key: string): string => key.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+const fold = foldSymbol;
 
 interface View {
   readonly state: CopyStateDoc;
@@ -236,6 +237,16 @@ export class MongoCopyStore implements CopyStore {
     private readonly database: LedgerDatabase,
     private readonly clock: () => number = Date.now,
   ) {}
+
+  /** An action was answered: nothing read before this is served again, whatever becomes of its writes. */
+  answered(money: boolean): void {
+    this.database.answered(money);
+  }
+
+  /** Rejects while the store gives no answer. */
+  async reachable(): Promise<void> {
+    await this.database.read((db) => db.command({ ping: 1 }));
+  }
 
   private sinceWrite(): NonNullable<MongoCopyStore["kept"]> {
     const writes = this.database.copyVersion();

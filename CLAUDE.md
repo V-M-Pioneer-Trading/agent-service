@@ -82,12 +82,17 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   construction supply is the one row whose path is not under `/my/` and whose ship comes from the request body) and corrected by
   `reconcile` (single flight; walk at `limit=20` with no page cap, ended by dedupe, a page with nothing new and the total; one transaction, on
   one in-process mutex shared with `apply`). Rows are `doc` text written by `stringifyJson` and read through the decoder, never as the
-  store's own objects. **The only reconcile this service starts by itself replaces the copy after a game reset** (meta#415, below); the
-  other triggers live in automation-service. The one other game read the service makes by itself is the rank's walk (meta#525, `rank/`). The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); no route is `session` since meta#306 retired the live reads (the tier stays in `declaring`). Differences follow spec gate item 5 (`copy/reconcile.ts`
+  store's own objects. **This service starts a reconcile by itself only after a game reset** (meta#415, below), **at its start and after an
+  unwritten action** (below); the other triggers live in automation-service. The one other game read the service makes by itself is the rank's walk (meta#525, `rank/`). The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); no route is `session` since meta#306 retired the live reads (the tier stays in `declaring`). Differences follow spec gate item 5 (`copy/reconcile.ts`
   `shipFields`, `contractFields`); time-moved values are worked out at read (`copy/read.ts` `shipAt`). The copy is in MongoDB (`copy/mongoStore.ts`, meta#574; `SqlCopyStore` is unused and goes
   with MySQL): a process serves what it holds, asking nothing, until it next writes the copy (`LedgerDatabase.copyVersion`), and asks
   again every `ASK_AGAIN_MS` (60 s) at the latest; then the version in the state document says what is new. So **every write
   of the copy goes through `transaction`**, which bumps both; a row written without it is never seen. Rollback: see README.
+  **No read from before an answered action** (`copy/behind.ts`): `apply` marks what the answer touches before it writes; a
+  write that failed, or that the caller stopped waiting for, turns the reads of it into 503 until it is stored or a reconcile
+  whose walk began later has stored the game's state (`Copy.catchUp` asks for one, the store first, so an outage costs no game
+  call). The marks are memory only, so `Copy.start` (server.ts) puts everything in doubt until the first reconcile. A new
+  read of the copy goes through `CopyReader.current`.
 * **A game reset and the copy** (meta#415, `copy/universe.ts`, the one place that decides it). The state's reset date is the
   universe the copy belongs to; a later date from `authStatus.ts` empties the copy and `last_reconciled_at` in one transaction on the
   copy's mutex. No flag: a date without an agent is a replacement still to be done, so it outlives a failed walk and a restart,

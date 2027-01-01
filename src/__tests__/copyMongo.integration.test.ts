@@ -9,6 +9,7 @@ import request from "supertest";
 import { Copy } from "../copy";
 import { ASK_AGAIN_MS, MongoCopyStore } from "../copy/mongoStore";
 import { SqlCopyStore, type CopyStore } from "../copy/store";
+import { DIFFERENCES } from "../db/copyCollections";
 import { LedgerDatabase } from "../db/ledgerDatabase";
 import { migrate } from "../db/migrate";
 import { mongoTarget, openMongo } from "../db/mongo";
@@ -112,6 +113,39 @@ const row = (key: string, position: number, doc = "{}"): Parameters<CopyStore["p
       await watched.close();
     }
     expect(Math.max(...sizes)).toBeLessThan(48 * 1024);
+  });
+
+  it("takes a difference's number inside its transaction: one that fails uses none up", async () => {
+    const store = new MongoCopyStore(connect());
+    await store.addDifference(difference("A"));
+    const admin = client();
+    try {
+      // The next number is taken already, so the insert fails after the counter was raised.
+      await admin.db(DB).collection<{ _id: number }>(DIFFERENCES).insertOne({ _id: 2 });
+      await expect(store.addDifference(difference("B"))).rejects.toThrow("E11000");
+      await admin.db(DB).collection<{ _id: number }>(DIFFERENCES).deleteOne({ _id: 2 });
+    } finally {
+      await admin.close();
+    }
+    await store.addDifference(difference("C"));
+    expect((await store.differences(0n, 10)).map((d) => [d.id, d.subject])).toEqual([[1n, "A"], [2n, "C"]]);
+  });
+
+  it("serves nothing it held from before an answered action, also when no write of it was seen", async () => {
+    const database = connect();
+    const reader = new MongoCopyStore(database);
+    await reader.put("ship", row("S-1", 0, "old"));
+    expect((await reader.row("ship", "S-1"))?.doc).toBe("old");
+    // Behind the reader's back: stands for a write whose end this process never heard of.
+    await new MongoCopyStore(connect()).put("ship", row("S-1", 0, "new"));
+    expect((await reader.row("ship", "S-1"))?.doc).toBe("old");
+    const version = database.version();
+    // No money moved: the shared earnings answers, which go by this one, stay.
+    reader.answered(false);
+    expect((await reader.row("ship", "S-1"))?.doc).toBe("new");
+    expect(database.version()).toBe(version);
+    reader.answered(true);
+    expect(database.version()).toBeGreaterThan(version);
   });
 
   it("leaves nothing of a transaction that fails", async () => {

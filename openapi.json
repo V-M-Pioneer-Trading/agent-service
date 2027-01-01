@@ -949,6 +949,10 @@
             "type": "number",
             "format": "double",
             "description": "Present once bookings were dropped because the store did not take them in time: the ledger lacks that many."
+          },
+          "copyBehind": {
+            "type": "string",
+            "description": "Present while the stored copy answers 503 because the game has not been read again: why."
           }
         },
         "required": [
@@ -3466,7 +3470,7 @@
             }
           },
           "503": {
-            "description": "no copy yet or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked",
+            "description": "no copy yet, the copy is behind an answered action, or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked",
             "content": {
               "application/json": {
                 "schema": {
@@ -3512,7 +3516,7 @@
             }
           },
           "503": {
-            "description": "no copy yet or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked",
+            "description": "no copy yet, the copy is behind an answered action, or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked",
             "content": {
               "application/json": {
                 "schema": {
@@ -3565,7 +3569,7 @@
             }
           },
           "503": {
-            "description": "no copy yet or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked",
+            "description": "no copy yet, the copy is behind an answered action, or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked",
             "content": {
               "application/json": {
                 "schema": {
@@ -3621,7 +3625,7 @@
             }
           },
           "503": {
-            "description": "no copy yet or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked",
+            "description": "no copy yet, the copy is behind an answered action, or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked",
             "content": {
               "application/json": {
                 "schema": {
