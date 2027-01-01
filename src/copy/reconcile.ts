@@ -164,7 +164,8 @@ async function attempt(deps: ReconcileDeps, caller: Caller): Promise<{ lastRecon
       // A first load has an agent only now.
       await enterUniverse(tx, resetDate);
       return now;
-    });
+      // A whole fleet: a caller's 3 s would give up a first load that a slow store still takes.
+    }, true);
     if (settled === null) return null;
     deps.behind.readSince(walkStartedAt);
     const { symbol: agentSymbol, headquarters, credits } = agent;

@@ -23,6 +23,8 @@ import type { AgentRow, CopyStore, Difference, Kind, NewDifference, Row } from "
 
 const COLLECTIONS: Readonly<Record<Kind, string>> = { ship: SHIPS, contract: COPY_CONTRACTS };
 const WHAT = "copy";
+/** One document that `probe` raises. */
+const COPY_PROBE = "copyProbe";
 /** The longest the held copy is served without asking the store. */
 export const ASK_AGAIN_MS = 60_000;
 /** Pages of the differences kept between two writes; callers choose the cursor, so their number is bounded. */
@@ -243,9 +245,9 @@ export class MongoCopyStore implements CopyStore {
     this.database.answered(money);
   }
 
-  /** Rejects while the store gives no answer. */
-  async reachable(): Promise<void> {
-    await this.database.read((db) => db.command({ ping: 1 }));
+  /** A small write of its own, in the writers' line as the copy's: rejects while the store takes none. */
+  async probe(): Promise<void> {
+    await this.database.write((db) => db.collection<{ _id: number; n: number }>(COPY_PROBE).updateOne({ _id: 1 }, { $inc: { n: 1 } }, { upsert: true }), WHAT);
   }
 
   private sinceWrite(): NonNullable<MongoCopyStore["kept"]> {
@@ -338,7 +340,7 @@ export class MongoCopyStore implements CopyStore {
     return this.page("latest", () => this.database.read((db) => latestId(db)));
   }
 
-  transaction<T>(fn: (tx: CopyStore) => Promise<T>): Promise<T> {
+  transaction<T>(fn: (tx: CopyStore) => Promise<T>, patient = false): Promise<T> {
     return this.database.transaction(
       "write",
       async (db, session) => {
@@ -348,6 +350,7 @@ export class MongoCopyStore implements CopyStore {
         return result;
       },
       WHAT,
+      patient,
     );
   }
 

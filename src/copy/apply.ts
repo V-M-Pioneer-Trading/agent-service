@@ -311,8 +311,6 @@ export class Applier {
     private readonly behind: Behind,
     /** Called when a write failed: the game has to be read for what it held. */
     private readonly readAgain: () => void,
-    /** Called when an action's write was stored: the store takes writes. */
-    private readonly wrote: () => void,
   ) {
     this.store = store;
     this.ledger = ledger;
@@ -355,7 +353,6 @@ export class Applier {
       work.then(
         () => {
           this.behind.stored(mark);
-          this.wrote();
         },
         () => {
           this.behind.failed(mark);

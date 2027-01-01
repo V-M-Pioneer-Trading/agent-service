@@ -422,15 +422,18 @@ then it asks whether the copy changed, and only for what did.
 
 **Never from before an answered action.** From the moment an action's answer is being applied until its write is stored, what
 it touches (`/copy/agent`, `/copy/ships`, `/copy/ships/{s}`, `/copy/contracts`) is not read as before: a read waits for the
-write, up to 1 s, and else answers 503 with `Retry-After`. So no caller's time limit matters (fleet-service gives up on
-`/copy/apply` after 2 s and answers its action). A write that failed (MongoDB slow or away) leaves them 503 until the game
-has been read again. The service asks for that reconcile itself, as soon as MongoDB answers, with no credential of its own (as for a game reset). A new
-process cannot know what the last one left unwritten, so after every start those reads are 503 until its first reconcile,
-which it starts itself when a copy is stored.
+writes that began before it, up to 1 s, and else answers 503 with `Retry-After`. An action that begins after the read does not
+extend the wait. So no caller's time limit matters (fleet-service gives up on `/copy/apply` after 2 s and answers its action). A
+write that failed (MongoDB slow or away) leaves them 503 until the game has been read again. The service does that itself, with
+no credential of its own (as for a game reset): every 5 s it tries a small write to the store, and once one lands it reconciles.
+A new process cannot know what the last one left unwritten, so after every start those reads are 503 until its first reconcile,
+which it starts itself when a copy is stored. A first load that was asked for and failed is tried the same way until one is
+stored; the write of a whole fleet has 30 s, not a caller's 3 s.
 That reconcile costs 1 + ceil(ships/20) + ceil(contracts/20) requests (each list at least one: 3 for two ships and no
-contracts, about 2 s at the gateway budget of 2 requests/s, longer while others queue). If the game does not answer, it is
-asked again after 5, 10, 20, 40 and then every 60 s; the reads stay 503 and health says why (`"copyBehind"`). While writes
-keep failing, the pause between two of these reconciles doubles up to 5 minutes; the next stored write ends it.
+contracts, about 2 s at the gateway budget of 2 requests/s, longer while others queue). A reconcile that failed is
+tried again after 5 s, then 10 s, then 15 s, or up to 60 s while the game does not answer; one that ran and could not be stored
+is followed by the next no sooner than 15 s later, and at once when the store itself was silent in between. Health says why copy
+reads are refused (`"copyBehind"`), also for a copy that no reconcile has stored yet, once somebody has read it.
 
 **Never truncate `ledgers`, `ledgerEntries`, `ledgerCycles` or `counters`**: they are not a copy of anything.
 
