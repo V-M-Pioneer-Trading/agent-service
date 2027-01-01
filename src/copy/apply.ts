@@ -40,7 +40,7 @@ import {
 } from "../gateway/schema";
 import type { Label, Ledger, Movement, MovementType } from "../ledger";
 import type { Mutex } from "./mutex";
-import { foldSymbol, type Behind, type Mark, type Touched } from "./behind";
+import { foldSymbol, type Behind, type Touched } from "./behind";
 import type { CopyStore, Kind } from "./store";
 
 type Cargo = Ship["cargo"];
@@ -311,6 +311,8 @@ export class Applier {
     private readonly behind: Behind,
     /** Called when a write failed: the game has to be read for what it held. */
     private readonly readAgain: () => void,
+    /** Called when an action's write was stored: the store takes writes. */
+    private readonly wrote: () => void,
   ) {
     this.store = store;
     this.ledger = ledger;
@@ -339,7 +341,7 @@ export class Applier {
       }
       // A clock that runs ahead of ours must not make the row refuse every later answer.
       const at = Math.min(input.receivedAt.getTime(), this.clock());
-      // Taken before anything is written: until the copy's write is stored the copy may be behind this answer.
+      // Taken before anything is awaited: from here until the copy's write is stored, what it touches is not read (behind.ts).
       const mark = this.behind.mark(touchedBy(parts), this.clock());
       this.store.answered?.(parts.movement !== undefined);
       const work = this.mutex.run(async () => {
@@ -353,13 +355,14 @@ export class Applier {
       work.then(
         () => {
           this.behind.stored(mark);
+          this.wrote();
         },
         () => {
-          mark.doubted = true;
+          this.behind.failed(mark);
           this.readAgain();
         },
       );
-      await this.waitFor(work, input, mark);
+      await this.waitFor(work, input);
     } catch (err) {
       this.failed(input, err);
     }
@@ -369,7 +372,7 @@ export class Applier {
     this.log(`copy: failed to apply ${input.method} ${input.path}: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  private async waitFor(work: Promise<void>, input: ApplyInput, mark: Mark): Promise<void> {
+  private async waitFor(work: Promise<void>, input: ApplyInput): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
     const limit = new Promise<"late">((resolve) => {
       timer = setTimeout(() => {
@@ -378,8 +381,6 @@ export class Applier {
     });
     try {
       if ((await Promise.race([work, limit])) !== "late") return;
-      // The action is answered now: until the write is stored, its reads are refused.
-      mark.doubted = true;
       this.log(`copy: ${input.method} ${input.path} is not applied after ${String(APPLY_WAIT_MS)} ms; it goes on in its turn`);
       work.catch((err: unknown) => {
         this.failed(input, err);

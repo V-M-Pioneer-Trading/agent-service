@@ -62,7 +62,6 @@ export class LedgerDatabase {
     return this.changes;
   }
 
-  /** The same for the stored copy's own writes: between two of them the copy is as it was. */
   /**
    * An action was answered: what is kept of the copy is from before it, also when its writes are never sent. The shared
    * ledger answers too where it moved money; else they stay, as every ship action would drop them.
@@ -72,6 +71,7 @@ export class LedgerDatabase {
     this.copyChanges++;
   }
 
+  /** The same for the stored copy's own writes: between two of them the copy is as it was. */
   copyVersion(): number {
     return this.copyChanges;
   }
