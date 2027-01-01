@@ -328,6 +328,18 @@ and the reason is logged. No request waits longer than 3 s for the history: a wr
 trade answers as usual, a delivery record answers 500), goes on, and logs `history write landed after … ms` or `history
 write failed after … ms`. Every failed write is logged with its row. `/health` and everything that does not use the history keep answering.
 
+A trade or delivery row the store did not take is kept in memory and stored later (meta#631), at most 500, one at a time,
+every 5 s until the store takes it (`db/heldQueue.ts`, as for the ledger's bookings). Its `_id` is set before the first try,
+so a write that did land is not added twice and a list shows the rows in the order they were recorded. While any wait, a new
+row joins them without being tried: the trade answers at once, and a delivery record answers 500 although its row is kept, so
+sending it again makes a second row. The log of the failed write says `the row is kept and stored later` or `the row is
+dropped`; only a dropped one is to be written again by hand. A row is tried again only after an error that can pass (the
+store away or not answering in time, changing its primary or shutting down, its address not looked up). A row the store refuses for good, or fails with any other
+error, is dropped at once, on the first try or a later one, and the rows behind it go on. Such a row and one more than 500
+are logged as `history: dropped, …` with the row, and health adds `"lostHistoryRows": <number dropped since the start>` until a restart. A restart loses the waiting
+rows: a stop logs each (`history: lost at the stop: …`), a killed process does not, and their rows are then only in the log
+lines of the failed writes. Nothing waiting is on disk.
+
 ### The ledger and the rank
 
 The money ledger and our rank are kept in the same database, collections `ledgers`, `ledgerEntries`, `ledgerCycles`,
@@ -556,7 +568,8 @@ Things this implementation deliberately does not do, and honest gaps.
   there is no cache and no local fallback by design.
 * **History writes are best-effort.** A purchase that succeeds upstream but fails to persist
   returns 200 and logs the failure. The game state cannot be rolled back, so the history is
-  allowed to be incomplete; there is no retry, no outbox, and no reconciliation job.
+  allowed to be incomplete: a row is tried again from memory only (see The history), there is no outbox on disk and no
+  reconciliation job.
 * **Error bodies are not one shape.** Auth rejections are JSON; validation and upstream errors
   are plain text. Unifying them would change the wire format for existing consumers.
 * **An upstream 401 is indistinguishable at the status-code level from an invalid session.** It means st-gateway's injected credential was rejected (auth-service has no
