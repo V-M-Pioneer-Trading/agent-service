@@ -53,6 +53,8 @@ export const decodeAgent = (doc: string): Agent => decode(agentSchema, Buffer.fr
 
 export class CopyReader {
   private readonly store: CopyStore;
+  /** The last read that looked found no copy and was refused: health says so. */
+  refusedEmpty = false;
 
   constructor(
     store: CopyStore,
@@ -62,37 +64,36 @@ export class CopyReader {
   }
 
   /**
-   * `read`, of what no answered action is still to be written for: a write under way is waited for, and a read during which
-   * an action began is read again, all within `READ_WAIT_MS`. A failed write, or the end of the wait, is a 503.
+   * `read`, unless an action whose apply began before it is not written: a write under way is waited for, up to
+   * `READ_WAIT_MS`; a failed one, or the end of the wait, is a 503. An apply that begins later is not waited for: its action is
+   * answered after this read was asked.
    */
   private async current<T>(of: (touched: Touched) => boolean, read: () => Promise<T>): Promise<T> {
+    const marks = this.behind.touching(of);
     await this.loaded();
+    if (marks.length > 0) {
+      if (!marks.some((m) => m.failed)) await this.within(Promise.all(marks.map((m) => m.written)));
+      if (marks.some((m) => this.behind.has(m))) throw new CopyBehind(RETRY_AFTER_SECONDS);
+    }
+    return await read();
+  }
+
+  /** Until `work` ends, or `READ_WAIT_MS`. */
+  private async within(work: Promise<unknown>): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
-    const wait = { over: false };
     const limit = new Promise<void>((resolve) => {
-      timer = setTimeout(() => {
-        wait.over = true;
-        resolve();
-      }, READ_WAIT_MS);
+      timer = setTimeout(resolve, READ_WAIT_MS);
     });
     try {
-      for (;;) {
-        for (;;) {
-          const marks = this.behind.touching(of);
-          if (marks.length === 0) break;
-          if (wait.over || marks.some((m) => m.failed)) throw new CopyBehind(RETRY_AFTER_SECONDS);
-          await Promise.race([Promise.all(marks.map((m) => m.written)), limit]);
-        }
-        const found = await read();
-        if (this.behind.touching(of).length === 0) return found;
-      }
+      await Promise.race([work, limit]);
     } finally {
       clearTimeout(timer);
     }
   }
 
   private async loaded(): Promise<void> {
-    if ((await this.store.agent()) === null) throw new NoCopyYet();
+    this.refusedEmpty = (await this.store.agent()) === null;
+    if (this.refusedEmpty) throw new NoCopyYet();
   }
 
   async agent(): Promise<Agent> {

@@ -16,6 +16,7 @@ import { createCopyIndexes } from "./copyCollections";
 import { createLedgerIndexes } from "./ledgerCollections";
 import { DATABASE, DEADLINE_MS } from "./mongo";
 import { StoreTimeout, STUCK_MS, within } from "./within";
+import { notTakenOver, notTakenOverLine, type Taken } from "./takenOver";
 
 export const RETRY_MS = 30_000;
 /** The longest a read waits: the routes read holds a week of entries, which takes more than a write. */
@@ -33,6 +34,7 @@ export class LedgerDatabase {
   private readonly writes = new Mutex();
   private readonly ready: Promise<Db>;
   private readonly settleReady: { resolve: (db: Db) => void; reject: (err: Error) => void };
+  private missing: readonly Taken[] = [];
   private preparing: Promise<Db> | undefined;
   private away: boolean;
   private retry: NodeJS.Timeout | undefined;
@@ -110,6 +112,11 @@ export class LedgerDatabase {
     await this.preparing?.catch(() => undefined);
   }
 
+  /** The copies from MySQL that never ran on this store; none while it has not been looked at. */
+  notTakenOver(): readonly Taken[] {
+    return this.missing;
+  }
+
   /** One run at a time; a failed one is forgotten. */
   private prepared(): Promise<Db> {
     this.preparing ??= (async () => {
@@ -120,6 +127,8 @@ export class LedgerDatabase {
       const db = this.client.db(this.database);
       await step(createLedgerIndexes(db));
       await step(createCopyIndexes(db));
+      this.missing = await step(notTakenOver(db));
+      if (this.missing.length > 0) this.log(notTakenOverLine(this.missing));
       this.away = false;
       this.settleReady.resolve(db);
       return db;

@@ -953,6 +953,13 @@
           "copyBehind": {
             "type": "string",
             "description": "Present while the stored copy answers 503 because the game has not been read again: why."
+          },
+          "notTakenOver": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "Present on a store that never got a copy from MySQL (db/takenOver.ts): which. Expected on a new installation."
           }
         },
         "required": [

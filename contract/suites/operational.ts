@@ -5,7 +5,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { expectHeadOf, expectJson, expectNoBody, expectNotFound } from '../harness/expect.ts';
+import { expectHeadOf, expectHealthy, expectNoBody, expectNotFound } from '../harness/expect.ts';
 import { bearer, call, center, tokenFor } from '../harness/world.ts';
 
 const HEALTH_PATHS = ['/health', '/api/agent/health'];
@@ -13,7 +13,7 @@ const HEALTH_PATHS = ['/health', '/api/agent/health'];
 describe('health', () => {
   for (const path of HEALTH_PATHS) {
     it(`GET ${path} answers {"status":"ok"}`, async () => {
-      expectJson(await call({ path }), 200, { status: 'ok' });
+      expectHealthy(await call({ path }));
     });
 
     it(`HEAD ${path} answers like GET without a body`, async () => {
@@ -24,15 +24,15 @@ describe('health', () => {
       const hanging = tokenFor({ kind: 'hang' });
       const inactive = tokenFor({ kind: 'inactive' });
       for (const authorization of [bearer(hanging), bearer(inactive), 'Bearer', 'Basic Zm9vOmJhcg==', 'garbage']) {
-        expectJson(await call({ path, headers: { Authorization: authorization } }), 200, { status: 'ok' });
+        expectHealthy(await call({ path, headers: { Authorization: authorization } }));
       }
       const dup = await call({ path, headers: { Authorization: ['Bearer a', 'Bearer b'] } });
-      expectJson(dup, 200, { status: 'ok' });
+      expectHealthy(dup);
       assert.deepEqual(center.calls, []);
     });
 
     it(`${path} ignores the query string`, async () => {
-      expectJson(await call({ path: `${path}?x=1&y=2` }), 200, { status: 'ok' });
+      expectHealthy(await call({ path: `${path}?x=1&y=2` }));
     });
 
     for (const method of ['POST', 'PUT', 'DELETE', 'PATCH']) {

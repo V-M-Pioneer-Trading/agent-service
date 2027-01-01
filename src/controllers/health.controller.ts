@@ -1,7 +1,7 @@
 import { Controller, Get, Request, Route, Tags } from "@tsoa/runtime";
 import type { Request as ExpressRequest } from "express";
 import type { Copy } from "../copy";
-import { COPY_LOCAL, LOST_BOOKINGS_LOCAL, STORE_LOCAL } from "./support";
+import { COPY_LOCAL, LOST_BOOKINGS_LOCAL, NOT_TAKEN_OVER_LOCAL, STORE_LOCAL } from "./support";
 
 export interface HealthStatus {
   status: "ok";
@@ -11,16 +11,20 @@ export interface HealthStatus {
   lostBookings?: number;
   /** Present while the stored copy answers 503 because the game has not been read again: why. */
   copyBehind?: string;
+  /** Present on a store that never got a copy from MySQL (db/takenOver.ts): which. Expected on a new installation. */
+  notTakenOver?: string[];
 }
 
 const statusOf = (req: ExpressRequest): HealthStatus => {
   const lost = (req.app.locals[LOST_BOOKINGS_LOCAL] as () => number)();
   const behind = (req.app.locals[COPY_LOCAL] as Copy).behindReason();
+  const missing = (req.app.locals[NOT_TAKEN_OVER_LOCAL] as () => readonly string[])();
   return {
     status: "ok",
     ...((req.app.locals[STORE_LOCAL] as () => boolean)() ? {} : { store: "unavailable" }),
     ...(lost === 0 ? {} : { lostBookings: lost }),
     ...(behind === null ? {} : { copyBehind: behind }),
+    ...(missing.length === 0 ? {} : { notTakenOver: [...missing] }),
   };
 };
 
