@@ -203,7 +203,9 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   (SRV host with AWS IAM, else a URI; constants for the timeouts and the pool of 5). Nothing connects before `listen`.
   `client.connect()` is called before first use on purpose: after a failed first connect the driver never reconnects by
   itself. Reads wait for the one-off copy (`db/historyCopy.ts`, marker in `migrations`). No request waits longer than `DEADLINE_MS` (3 s, `db/mongo.ts`): a write past it counts as failed, goes on, and logs
-  its outcome with the row. Driver errors become
+  its outcome with the row. A trade or delivery row not taken is kept and stored later
+  (`db/heldQueue.ts`, shared with the ledger, meta#631): the caller still gets the failure, the `_id` set before the first
+  try keeps it single. Only an error that can pass is tried again; else the row is dropped, logged and counted. Driver errors become
   `HistoryUnavailable`, whose message goes to the caller and whose cause (it can name the host) goes only to the log.
   Unit tests use `testSupport/memoryHistory.ts`.
 * **The ledger and the rank are in MongoDB** (meta#574): `ledger/mongoStore.ts`, `rank/mongoStore.ts`, collections and
@@ -233,7 +235,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   +05:00, so a session not pinned to UTC fails in behaviour. Node's heap still grows under pipelining
   clients: the memory cap is the host's (`--memory` in infrastructure's bootstrap document).
 * **History is best effort** (`persistence.ts`, invariant 5): a failed write is logged and the answer still
-  goes out. Cargo trades take the ship from the path, a ship purchase from the answer, `occurredAt` from the
+  goes out; the store keeps the row for later, in memory only. Cargo trades take the ship from the path, a ship purchase from the answer, `occurredAt` from the
   answer or now when it is the zero time; an empty 2xx records a zero row. A path symbol that is not UTF-8
   cannot be a JavaScript string, so it is a refused insert and a query parameter is passed as bytes.
 * **Swagger UI** is `swagger-ui-express` over the committed `openapi.json` (copied next to `dist/` in the
@@ -262,7 +264,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/rank/` | Our rank by credits (meta#525): `index.ts` (`Rank`: hourly walk of `GET /agents`, background lane, only while st-gateway's queues are empty), `store.ts` (the `RankStore` interface and the old `rank_state` row), `mongoStore.ts` (MongoDB). `GET /rank` is stored data only | `gateway`, `db` |
 | `src/authStatus.ts` | The universe's reset date from auth-service's public status (2 s, no retry, unknown on any failure); the URL is `AUTH_INTROSPECTION_URL` with `/status` for `/introspect` | stdlib |
 | `src/gateway/` | The only outbound HTTP to st-gateway: `client.ts`, `decode.ts`, `schema.ts`, `json.ts`, `location.ts`, `errors.ts` | stdlib |
-| `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `time.ts`; the ledger and rank: `ledgerDatabase.ts`, `ledgerCollections.ts`, `ledgerCopy.ts`; the stored copy: `copyCollections.ts`, `differenceCopy.ts`; the history: `history.ts`, `columns.ts`, `mongo.ts`, `mongoHistory.ts`, `historyCopy.ts` | `mysql2`, `mongodb` |
+| `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `time.ts`; the ledger and rank: `ledgerDatabase.ts`, `ledgerCollections.ts`, `ledgerCopy.ts`; the stored copy: `copyCollections.ts`, `differenceCopy.ts`; the history: `history.ts`, `columns.ts`, `mongo.ts`, `mongoHistory.ts`, `historyCopy.ts`; shared with the ledger: `heldQueue.ts` | `mysql2`, `mongodb` |
 | `src/persistence.ts` | Best-effort history writes after the game confirms | `db` |
 | `src/http/` | muxCompat, body, query, json, cors | stdlib |
 | `src/swagger.ts` | Swagger UI over `openapi.json` | `swagger-ui-express` |
@@ -390,7 +392,7 @@ Changing any of these breaks a known consumer.
 | Config, DB, persistence | `config.test.ts`, `db.test.ts`, `sql.test.ts`, `persistence.test.ts` | `FakeSql`; `persistence.test.ts` the memory history store |
 | Connections | `connections.test.ts` | real sockets |
 | Real MySQL | `mysql.integration.test.ts`, `copy.integration.test.ts` | run when `TEST_MYSQL_HOST` is set (`TEST_MYSQL_PORT` too) |
-| The history | `history.integration.test.ts` (MongoDB, `TEST_MONGODB_URI`; the copy also needs MySQL), `mongoUnavailable.test.ts`, `columns.test.ts` | the same scenarios against the memory store and MongoDB |
+| The history | `history.integration.test.ts` (MongoDB, `TEST_MONGODB_URI`; the copy also needs MySQL), `historyHeld.integration.test.ts` (the same), `historyHeld.test.ts`, `historyStateChange.test.ts`, `mongoUnavailable.test.ts`, `columns.test.ts` | the same scenarios against the memory store and MongoDB |
 | The money ledger, rank and earnings per route | `ledger.test.ts` (memory store), `earnings.test.ts` (the fleet read's statement text, the earnings routes in the spec), `ledgerMongo.integration.test.ts` (MongoDB), `ledgerTransfer.integration.test.ts` (MongoDB: bytes on the wire per read), `ledger.integration.test.ts` (MySQL, database `<TEST_MYSQL_DATABASE>-ledger`; goes with MySQL), `ledgerCopy.integration.test.ts` (both): the same scenarios, `testSupport/ledgerScenarios.ts` | supertest, `fakeGame.ts`, entries read through the ledger store |
 | The stored copy | `copy.test.ts` (memory store), `copyMongo.integration.test.ts` (MongoDB; with MySQL too: the answers byte for byte and the difference ids across the move), `copy.integration.test.ts` (MySQL; goes with it): the same scenarios, `testSupport/copyScenarios.ts` | supertest, `testSupport/fakeGame.ts` (a counting fake st-gateway), a fake clock |
 | Tooling | `dependencies.test.ts`, `runContract.test.ts` | the dependency checker and the contract judge, pure |

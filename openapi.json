@@ -950,6 +950,11 @@
             "format": "double",
             "description": "Present once bookings were dropped because the store did not take them in time: the ledger lacks that many."
           },
+          "lostHistoryRows": {
+            "type": "number",
+            "format": "double",
+            "description": "Present once history rows were dropped, because too many were waiting or the store refused them: the history lacks that many."
+          },
           "copyBehind": {
             "type": "string",
             "description": "Present while the stored copy answers 503 because the game has not been read again: why."
