@@ -1,11 +1,12 @@
 /**
- * @file Which parts of the stored copy may be behind an action the game answered (meta#574). A mark is taken for every
- * answered action before its writes, and goes when the copy's write is stored, or when a reconcile whose walk began after the
- * mark has stored what the game says. A mark in doubt (its write failed, or the caller stopped waiting for it) makes the
- * reads of what it touches answer 503: never the state from before an answered action.
+ * @file Which parts of the stored copy may be behind an action the game answered (meta#574). A mark is taken when the apply of
+ * an answer begins, before anything is written, and goes when the copy's write is stored, or when a reconcile whose walk began
+ * after the mark has stored what the game says. While a mark is there, what it touches is not read: a read waits for a write
+ * under way and answers 503 when that does not end in time, or has failed. No caller's time limit matters then: fleet-service
+ * gives up on `/copy/apply` after 2 s (its `COPY_APPLY_TIMEOUT_MS`) and answers its action.
  *
- * Memory only. A new process cannot know what the last one left unwritten, so it starts with everything in doubt until its
- * first reconcile (`Copy.start`).
+ * Memory only. A new process cannot know what the last one left unwritten, so it starts with everything marked as failed
+ * until its first reconcile (`Copy.start`).
  */
 
 import { TextAnswer } from "../http/json";
@@ -23,7 +24,11 @@ export interface Mark {
   readonly touched: Touched;
   /** By our clock, after the game's answer: a walk that begins later has read what the action did. */
   readonly at: number;
-  doubted: boolean;
+  /** No write of it is under way any more, and none stored it: only the game can settle it. */
+  failed: boolean;
+  /** Resolves when the write has ended, either way. */
+  readonly written: Promise<void>;
+  end(): void;
 }
 
 export class CopyBehind extends TextAnswer {
@@ -40,23 +45,37 @@ export class Behind {
   private readonly marks = new Set<Mark>();
 
   mark(touched: Touched, at: number): Mark {
-    const made = { touched, at, doubted: false };
+    let end = (): void => undefined;
+    const written = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    const made = { touched, at, failed: false, written, end };
     this.marks.add(made);
     return made;
   }
 
   stored(mark: Mark): void {
     this.marks.delete(mark);
+    mark.end();
+  }
+
+  failed(mark: Mark): void {
+    mark.failed = true;
+    mark.end();
   }
 
   /** A reconcile stored what it read of the game from `walkStartedAt` on. */
   readSince(walkStartedAt: number): void {
-    for (const mark of this.marks) if (mark.at < walkStartedAt) this.marks.delete(mark);
+    for (const mark of this.marks) if (mark.at < walkStartedAt) this.stored(mark);
   }
 
-  /** Whether a mark in doubt touches what `of` names; with no argument, whether there is one at all. */
-  doubted(of: (touched: Touched) => boolean = () => true): boolean {
-    for (const mark of this.marks) if (mark.doubted && of(mark.touched)) return true;
-    return false;
+  /** The marks that touch what `of` names; with no argument, all of them. */
+  touching(of: (touched: Touched) => boolean = () => true): Mark[] {
+    return [...this.marks].filter((mark) => of(mark.touched));
+  }
+
+  /** Whether there is a mark only the game can settle. */
+  anyFailed(): boolean {
+    return this.touching().some((mark) => mark.failed);
   }
 }

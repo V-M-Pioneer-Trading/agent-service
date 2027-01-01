@@ -88,11 +88,11 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   with MySQL): a process serves what it holds, asking nothing, until it next writes the copy (`LedgerDatabase.copyVersion`), and asks
   again every `ASK_AGAIN_MS` (60 s) at the latest; then the version in the state document says what is new. So **every write
   of the copy goes through `transaction`**, which bumps both; a row written without it is never seen. Rollback: see README.
-  **No read from before an answered action** (`copy/behind.ts`): `apply` marks what the answer touches before it writes; a
-  write that failed, or that the caller stopped waiting for, turns the reads of it into 503 until it is stored or a reconcile
-  whose walk began later has stored the game's state (`Copy.catchUp` asks for one, the store first, so an outage costs no game
-  call). The marks are memory only, so `Copy.start` (server.ts) puts everything in doubt until the first reconcile. A new
-  read of the copy goes through `CopyReader.current`.
+  **No read from before an answered action** (`copy/behind.ts`): `apply` marks what the answer touches before it awaits
+  anything; while the mark is there a read of it waits for the write (`READ_WAIT_MS`) or answers 503, until the write is stored
+  or a reconcile whose walk began later has stored the game's state. A failed write asks for one (`Copy.catchUp`: the store
+  first, so an outage costs no game call; paced, up to 5 min while writes keep failing). The marks are memory only, so
+  `Copy.start` (server.ts) marks everything until the first reconcile. A new read of the copy goes through `CopyReader.current`.
 * **A game reset and the copy** (meta#415, `copy/universe.ts`, the one place that decides it). The state's reset date is the
   universe the copy belongs to; a later date from `authStatus.ts` empties the copy and `last_reconciled_at` in one transaction on the
   copy's mutex. No flag: a date without an agent is a replacement still to be done, so it outlives a failed walk and a restart,

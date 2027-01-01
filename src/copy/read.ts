@@ -12,6 +12,8 @@ import { TextAnswer } from "../http/json";
 import type { CopyStore, Row } from "./store";
 import { Behind, CopyBehind, foldSymbol, type Touched } from "./behind";
 
+/** The longest a read waits for the write of an answered action: a quick store writes in some ten milliseconds. */
+export const READ_WAIT_MS = 1000;
 /** How long a reader is told to wait before asking again when there is no copy yet. */
 export const RETRY_AFTER_SECONDS = 10;
 
@@ -59,16 +61,34 @@ export class CopyReader {
     this.store = store;
   }
 
-  /** `read`, unless what it reads may be behind an answered action; asked again after it, for one answered meanwhile. */
+  /**
+   * `read`, of what no answered action is still to be written for: a write under way is waited for, and a read during which
+   * an action began is read again, all within `READ_WAIT_MS`. A failed write, or the end of the wait, is a 503.
+   */
   private async current<T>(of: (touched: Touched) => boolean, read: () => Promise<T>): Promise<T> {
     await this.loaded();
-    const refuse = (): void => {
-      if (this.behind.doubted(of)) throw new CopyBehind(RETRY_AFTER_SECONDS);
-    };
-    refuse();
-    const found = await read();
-    refuse();
-    return found;
+    let timer: NodeJS.Timeout | undefined;
+    const wait = { over: false };
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        wait.over = true;
+        resolve();
+      }, READ_WAIT_MS);
+    });
+    try {
+      for (;;) {
+        for (;;) {
+          const marks = this.behind.touching(of);
+          if (marks.length === 0) break;
+          if (wait.over || marks.some((m) => m.failed)) throw new CopyBehind(RETRY_AFTER_SECONDS);
+          await Promise.race([Promise.all(marks.map((m) => m.written)), limit]);
+        }
+        const found = await read();
+        if (this.behind.touching(of).length === 0) return found;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async loaded(): Promise<void> {

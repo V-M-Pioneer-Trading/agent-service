@@ -432,15 +432,17 @@ on after MySQL's highest one, so automation-service's cursor misses and repeats 
 and answers from it without asking MongoDB until it writes the copy again or an action is answered, and for a minute at most;
 then it asks whether the copy changed, and only for what did.
 
-**Never from before an answered action.** Where the copy's write of an action is not confirmed as stored when the action is
-answered (MongoDB slow or away), the reads of what it touches (`/copy/agent`, `/copy/ships`, `/copy/ships/{s}`,
-`/copy/contracts`) answer 503 with `Retry-After` until the write is stored, or until the game has been read again. The
-service asks for that reconcile itself, as soon as MongoDB answers, with no credential of its own (as for a game reset). A new
+**Never from before an answered action.** From the moment an action's answer is being applied until its write is stored, what
+it touches (`/copy/agent`, `/copy/ships`, `/copy/ships/{s}`, `/copy/contracts`) is not read as before: a read waits for the
+write, up to 1 s, and else answers 503 with `Retry-After`. So no caller's time limit matters (fleet-service gives up on
+`/copy/apply` after 2 s and answers its action). A write that failed (MongoDB slow or away) leaves them 503 until the game
+has been read again. The service asks for that reconcile itself, as soon as MongoDB answers, with no credential of its own (as for a game reset). A new
 process cannot know what the last one left unwritten, so after every start those reads are 503 until its first reconcile,
 which it starts itself when a copy is stored.
 That reconcile costs 1 + ceil(ships/20) + ceil(contracts/20) requests (each list at least one: 3 for two ships and no
 contracts, about 2 s at the gateway budget of 2 requests/s, longer while others queue). If the game does not answer, it is
-asked again after 5, 10, 20, 40 and then every 60 s; the reads stay 503 and health says why (`"copyBehind"`).
+asked again after 5, 10, 20, 40 and then every 60 s; the reads stay 503 and health says why (`"copyBehind"`). While writes
+keep failing, the pause between two of these reconciles doubles up to 5 minutes; the next stored write ends it.
 
 **Rollback runbook.** An image from before the move reads the copy tables as they were at the move. Empty `copy_ship`,
 `copy_contract` and `copy_agent` before starting it, so that its first reconcile is a first load and serves no stale ship.

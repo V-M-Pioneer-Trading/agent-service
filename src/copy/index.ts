@@ -27,8 +27,14 @@ import { enterUniverse, replacementPending } from "./universe";
 export const DIFFERENCES_PAGE = 100;
 /** How often auth-service is asked for the universe's reset date, and a replacement that failed is tried again. */
 export const UNIVERSE_CHECK_MS = 60_000;
-/** The wait after a reconcile for an unwritten action that did not settle it; it doubles up to `UNIVERSE_CHECK_MS`. */
+/**
+ * The pause between two reconciles asked for unwritten actions: none before the first, then this, doubled each time. It ends
+ * when an action's write is stored again, and starts over when none was asked for for `CATCH_UP_LIMIT` times as long.
+ */
 export const CATCH_UP_MS = 5000;
+/** In multiples of the first pause: up to 5 min while the store keeps failing, up to 1 min while the game does not answer. */
+export const CATCH_UP_LIMIT = 60;
+const CATCH_UP_LIMIT_GAME = 12;
 
 export interface CopyDeps {
   readonly store: CopyStore;
@@ -39,6 +45,8 @@ export interface CopyDeps {
   readonly universe?: UniverseSource;
   readonly clock?: () => number;
   readonly log?: (line: string) => void;
+  /** `CATCH_UP_MS`; tests shorten it. */
+  readonly catchUpMs?: number;
 }
 
 export interface CopyStatus {
@@ -63,6 +71,9 @@ export class Copy {
   private running: Promise<{ lastReconciledAt: string }> | null = null;
   private readonly behind = new Behind();
   private catching = false;
+  private readonly catchUpMs: number;
+  private pause = 0;
+  private askedAt = 0;
   /** For health: why reads are still refused, while a loaded copy is being read again. */
   private why: string | null = null;
   private stopped = false;
@@ -71,13 +82,17 @@ export class Copy {
   constructor(deps: CopyDeps) {
     this.store = deps.store;
     this.gateway = deps.gateway;
+    this.catchUpMs = deps.catchUpMs ?? CATCH_UP_MS;
     this.clock = deps.clock ?? Date.now;
     this.startedAt = this.clock();
     this.ledger = deps.ledger;
     this.universe = deps.universe ?? (() => Promise.resolve(null));
     this.read = new CopyReader(deps.store, this.behind);
     this.log = deps.log ?? ((line) => { console.error(line); });
-    this.applier = new Applier(deps.store, deps.ledger, this.mutex, this.clock, this.log, this.behind, () => void this.catchUp());
+    this.applier = new Applier(deps.store, deps.ledger, this.mutex, this.clock, this.log, this.behind, () => void this.catchUp(), () => {
+      this.pause = 0;
+      this.wake?.();
+    });
   }
 
   /** Resolves when what was in line for the copy by now is done, also what an `apply` no longer waits for. */
@@ -103,13 +118,13 @@ export class Copy {
    * until the game has been read once. That read is started here.
    */
   start(): void {
-    this.behind.mark(EVERYTHING, this.clock()).doubted = true;
+    this.behind.failed(this.behind.mark(EVERYTHING, this.clock()));
     void this.catchUp();
   }
 
   /** Why copy reads are refused for longer than a write takes, or null. Fixed sentences: health is public. */
   behindReason(): string | null {
-    return this.behind.doubted() ? this.why : null;
+    return this.behind.anyFailed() ? this.why : null;
   }
 
   /** Ends the reading again; a reconcile under way goes on. */
@@ -119,48 +134,59 @@ export class Copy {
   }
 
   /**
-   * Reconciles while a read is refused for an unwritten action, with the game's token as `checkUniverse` does. The store is
-   * asked first, so that an outage costs no call to the game. One at a time; never rejects.
+   * Reconciles while a read is refused for an unwritten action, with the game's token as `checkUniverse` does, paced by
+   * `CATCH_UP_MS`. The store is asked first: while it gives no answer nothing is asked of the game, and it is asked again
+   * after the first pause. One at a time; never rejects.
    */
   private async catchUp(): Promise<void> {
     if (this.catching) return;
     this.catching = true;
     try {
-      for (let wait = CATCH_UP_MS; !this.stopped && this.behind.doubted(); wait = Math.min(2 * wait, UNIVERSE_CHECK_MS)) {
+      while (!this.stopped && this.behind.anyFailed()) {
+        // Real time, as the timer is: `clock` orders answers and walks.
+        if (Date.now() - this.askedAt >= CATCH_UP_LIMIT * this.catchUpMs) this.pause = 0;
+        const early = this.askedAt + this.pause - Date.now();
+        if (early > 0) {
+          await this.sleep(early);
+          continue;
+        }
         let asking = "store";
         try {
           // One that runs began before the action: its end is waited for, and another one started.
           await this.running?.catch(() => undefined);
           await this.store.reachable?.();
           // Nothing to be behind: the first load is automation-service's or the operator's.
-          if ((await this.store.agent()) === null) {
-            this.why = null;
-            return;
-          }
+          if ((await this.store.agent()) === null) break;
           this.why ??= "the game is being read again";
           asking = "reconcile";
+          this.askedAt = Date.now();
+          this.pause = Math.min(Math.max(2 * this.pause, this.catchUpMs), CATCH_UP_LIMIT * this.catchUpMs);
           await this.reconcile({ authorization: "" });
         } catch (err) {
-          if (err instanceof UpstreamError || err instanceof UnreadableAnswer) this.why = "the game did not answer the reconcile";
-          else this.why = asking === "store" ? "the store did not answer" : "the reconcile failed";
+          if (err instanceof UpstreamError || err instanceof UnreadableAnswer) {
+            this.why = "the game did not answer the reconcile";
+            this.pause = Math.min(this.pause, CATCH_UP_LIMIT_GAME * this.catchUpMs);
+          } else this.why = asking === "store" ? "the store did not answer" : "the reconcile failed";
           this.log(`copy: behind an action and not read again yet: ${err instanceof Error ? err.message : String(err)}`);
+          if (asking === "store") await this.sleep(this.catchUpMs);
         }
-        if (!this.behind.doubted()) {
-          this.why = null;
-          return;
-        }
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, wait);
-          timer.unref();
-          this.wake = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-        });
       }
     } finally {
+      if (!this.behind.anyFailed()) this.why = null;
       this.catching = false;
     }
+  }
+
+  /** Ended early by `stop`, and by a write that was stored. */
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref();
+      this.wake = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
   }
 
   /**

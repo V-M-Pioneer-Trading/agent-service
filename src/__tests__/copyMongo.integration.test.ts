@@ -65,8 +65,10 @@ const row = (key: string, position: number, doc = "{}"): Parameters<CopyStore["p
 
   copyScenarios("MongoDB", async () => {
     await emptied();
-    const store = new MongoCopyStore(connect());
-    return { store, stop: shut };
+    const database = connect();
+    // The first connect makes the indexes: a first write would wait for that within its own 3 s.
+    await database.read(() => Promise.resolve());
+    return { store: new MongoCopyStore(database), stop: shut };
   });
 
   it("shows a reader everything of a transaction or nothing of it", async () => {
@@ -74,6 +76,7 @@ const row = (key: string, position: number, doc = "{}"): Parameters<CopyStore["p
     const store = new MongoCopyStore(database);
     // The same process, as in the service: the write's start and end both make it ask.
     const reader = new MongoCopyStore(database);
+    await database.read(() => Promise.resolve());
     await store.transaction(async (tx) => {
       await tx.put("ship", row("S-1", 0, "old"));
       await tx.put("ship", row("S-2", 1, "old"));
