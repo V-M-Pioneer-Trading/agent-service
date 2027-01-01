@@ -5,7 +5,7 @@
 // What is under test is named by the environment:
 //   CONTRACT_IMAGE    docker image to run (the normal way)
 //   CONTRACT_COMMAND  or: a shell command that starts a local process
-//   CONTRACT_MYSQL_*  where the service finds MySQL (see README.md)
+//   CONTRACT_MONGODB_URI  where the service finds MongoDB (see README.md)
 
 import { after, afterEach, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';

@@ -351,7 +351,7 @@ describe("the lockfile dev flags (issue #58)", () => {
     expect(problems(pkg, lock)).toMatch(/node_modules\/@jest\/core is reachable only from devDependencies but has no "dev": true/);
   });
 
-  it.each(["node_modules/express", "node_modules/mysql2", "node_modules/@v-m-pioneer-trading/clerk-client", "node_modules/body-parser"])(
+  it.each(["node_modules/express", "node_modules/mongodb", "node_modules/@v-m-pioneer-trading/clerk-client", "node_modules/body-parser"])(
     "refuses a runtime package flagged dev: %s (the image would lack it)",
     (where) => {
       const { pkg, lock } = fresh();

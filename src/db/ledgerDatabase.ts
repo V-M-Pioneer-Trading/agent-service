@@ -1,30 +1,24 @@
 /**
  * @file The door to what the service stores in MongoDB (meta#574), database `agent`: the ledger, the rank and the stored copy.
- * Nothing here runs before the server listens. The indexes are made, and the ledger (ledgerCopy.ts) and the copy's
- * differences (differenceCopy.ts) are taken over from MySQL once, and until that has succeeded:
- *
- *  - a read fails, because a partial ledger would read as a lost one;
- *  - a write waits, in the order it came, and runs after the copy. A booking that went into a store still empty would open a
- *    second ledger beside the one that is about to arrive.
+ * Nothing here runs before the server listens. The indexes are made on first use, and until that has succeeded a read fails
+ * and a write waits, in the order it came.
  *
  * No caller waits longer than its deadline, in line and writing together. A write still in line then is withdrawn: nothing of
  * it was sent. One that is under way counts as failed but goes on, and its real outcome is logged: it may land, once. The
  * writes of a process take turns here. A call the driver never ends (within.ts) is given up after `stuckMs`, which frees the
- * line and the one-off copy; so every write made here may be made again.
+ * line; so every write made here may be made again.
  */
 
 import { MongoError, MongoNetworkError, MongoServerSelectionError, ReadConcern, WriteConcern, type ClientSession, type Db, type MongoClient } from "mongodb";
 import { Mutex } from "../copy/mutex";
 import { reasonOf } from "./history";
 import { createCopyIndexes } from "./copyCollections";
-import { copyDifferences } from "./differenceCopy";
 import { createLedgerIndexes } from "./ledgerCollections";
-import { copyLedger } from "./ledgerCopy";
 import { DATABASE, DEADLINE_MS } from "./mongo";
-import type { Sql } from "./sql";
 import { StoreTimeout, STUCK_MS, within } from "./within";
+import { notTakenOver, notTakenOverLine, type Taken } from "./takenOver";
 
-export const COPY_RETRY_MS = 30_000;
+export const RETRY_MS = 30_000;
 /** The longest a read waits: the routes read holds a week of entries, which takes more than a write. */
 export const READ_DEADLINE_MS = 10_000;
 
@@ -40,7 +34,8 @@ export class LedgerDatabase {
   private readonly writes = new Mutex();
   private readonly ready: Promise<Db>;
   private readonly settleReady: { resolve: (db: Db) => void; reject: (err: Error) => void };
-  private copying: Promise<Db> | undefined;
+  private missing: readonly Taken[] = [];
+  private preparing: Promise<Db> | undefined;
   private away: boolean;
   private retry: NodeJS.Timeout | undefined;
   private stopped = false;
@@ -51,7 +46,6 @@ export class LedgerDatabase {
   /** `client` is null when no setting is usable: every call then fails at once. */
   constructor(
     private readonly client: MongoClient | null,
-    private readonly sql: Sql,
     private readonly log: (line: string) => void = console.log,
     private readonly database: string = DATABASE,
     private readonly stuckMs: number = STUCK_MS,
@@ -89,14 +83,14 @@ export class LedgerDatabase {
     return !this.away;
   }
 
-  /** Copies MySQL's ledger now, and again every `retryMs` until it has succeeded. A streak of failures is logged once. */
-  start(retryMs: number = COPY_RETRY_MS): void {
+  /** Connects and makes the indexes now, and again every `retryMs` until that has succeeded. A streak of failures is logged once. */
+  start(retryMs: number = RETRY_MS): void {
     if (this.client === null) return;
     let failing = false;
     const attempt = (): void => {
-      this.copied().then(
+      this.prepared().then(
         () => {
-          if (failing) this.log("ledger: the store is reachable and the ledger is copied");
+          if (failing) this.log("ledger: the store is reachable");
         },
         (err: unknown) => {
           if (this.stopped) return;
@@ -110,39 +104,44 @@ export class LedgerDatabase {
     attempt();
   }
 
-  /** Ends the retries; writes still waiting for the copy fail, and say so. The client is closed by its owner. */
+  /** Ends the retries; writes still waiting for the store fail, and say so. The client is closed by its owner. */
   async stop(): Promise<void> {
     this.stopped = true;
     clearTimeout(this.retry);
-    this.settleReady.reject(new Error("the service stops before the ledger was copied"));
-    await this.copying?.catch(() => undefined);
+    this.settleReady.reject(new Error("the service stops before the store was ready"));
+    await this.preparing?.catch(() => undefined);
+  }
+
+  /** The copies from MySQL that never ran on this store; none while it has not been looked at. */
+  notTakenOver(): readonly Taken[] {
+    return this.missing;
   }
 
   /** One run at a time; a failed one is forgotten. */
-  private copied(): Promise<Db> {
-    this.copying ??= (async () => {
+  private prepared(): Promise<Db> {
+    this.preparing ??= (async () => {
       if (this.client === null) throw new Error("no usable MongoDB setting");
       // As in mongoHistory.ts: after a failed first connect nothing else would connect again.
-      const step = <T>(work: Promise<T>): Promise<T> => within(work, this.stuckMs, "ledger copy", this.log);
+      const step = <T>(work: Promise<T>): Promise<T> => within(work, this.stuckMs, "ledger store", this.log);
       await step(this.client.connect());
       const db = this.client.db(this.database);
       await step(createLedgerIndexes(db));
-      await copyLedger(this.sql, db, this.log, step);
       await step(createCopyIndexes(db));
-      await copyDifferences(this.sql, db, this.log, step);
+      this.missing = await step(notTakenOver(db));
+      if (this.missing.length > 0) this.log(notTakenOverLine(this.missing));
       this.away = false;
       this.settleReady.resolve(db);
       return db;
     })().catch((err: unknown) => {
-      this.copying = undefined;
+      this.preparing = undefined;
       this.away = true;
       throw err;
     });
-    return this.copying;
+    return this.preparing;
   }
 
   read<T>(fn: (db: Db) => Promise<T>): Promise<T> {
-    return this.bounded(READ_DEADLINE_MS, null, async () => fn(await this.copied()));
+    return this.bounded(READ_DEADLINE_MS, null, async () => fn(await this.prepared()));
   }
 
   /**
@@ -155,7 +154,7 @@ export class LedgerDatabase {
     return this.bounded(patient ? 2 * this.stuckMs : DEADLINE_MS, state, () =>
       this.writes.run(async () => {
         // Its failure is `start`'s to report; this write waits for the run that succeeds.
-        this.copied().catch(() => undefined);
+        this.prepared().catch(() => undefined);
         const db = await this.ready;
         if (state.withdrawn) throw new StoreTimeout("withdrawn while in line");
         state.sent = true;

@@ -15,7 +15,6 @@ import { Ledger } from "../ledger";
 import { Earnings } from "../ledger/earnings";
 import { MongoRankStore } from "../rank/mongoStore";
 import { MongoLedgerStore } from "../ledger/mongoStore";
-import { FakeSql } from "../testSupport/fakeSql";
 import { mongoProxy, type MongoProxy } from "../testSupport/mongoProxy";
 
 const uri = process.env.TEST_MONGODB_URI;
@@ -87,9 +86,9 @@ async function seed(admin: MongoClient): Promise<void> {
     await admin.db(DB).dropDatabase();
     proxy = await mongoProxy(new URL(uri ?? ""));
     own = client(proxy.url);
-    database = new LedgerDatabase(own, new FakeSql(), () => undefined, DB);
+    database = new LedgerDatabase(own, () => undefined, DB);
     store = new MongoLedgerStore(database);
-    // The copy of an empty MySQL, then the week.
+    // The week.
     await store.ledgers();
     database.start();
     await store.open({ agentSymbol: "OLD", headquarters: "X1-AB12-A1", countsSince: 0, openingCredits: 0n, openerGameTime: null });
@@ -193,7 +192,7 @@ async function seed(admin: MongoClient): Promise<void> {
     const booked = await transfer("booking one sale", book);
     const compared = await transfer("comparing with a read (reconcile)", compare);
     const ranked = await transfer("rank (site)", () => new MongoRankStore(database).read());
-    const history = new MongoHistoryStore(own, new FakeSql(), () => undefined, DB);
+    const history = new MongoHistoryStore(own, () => undefined, DB);
     history.start();
     const at = { seconds: NOW / 1000, nanos: 0, offsetSeconds: 0 };
     for (let i = 0; i < 100; i++) {

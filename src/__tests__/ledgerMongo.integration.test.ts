@@ -15,7 +15,6 @@ import type { EntryRow, LedgerStore, NewLedger } from "../ledger/store";
 import { Rank } from "../rank";
 import { MongoRankStore } from "../rank/mongoStore";
 import { createTestApp, noGateway } from "../testSupport/createTestApp";
-import { FakeSql } from "../testSupport/fakeSql";
 import { ledgerScenarios } from "../testSupport/ledgerScenarios";
 import { mongoProxy } from "../testSupport/mongoProxy";
 
@@ -42,10 +41,10 @@ const entry = (ledgerId: bigint, movementKey: string, amount = 1n): EntryRow => 
   let admin: MongoClient;
   const open: { db: LedgerDatabase; client: MongoClient }[] = [];
 
-  /** A process's way to the store: its own client, as after a restart. MySQL is empty, so the one-off copy brings nothing. */
+  /** A process's way to the store: its own client, as after a restart. */
   const connect = (url: string = uri ?? "", log: (line: string) => void = () => undefined): LedgerDatabase => {
     const c = client(url);
-    const db = new LedgerDatabase(c, new FakeSql(), log, DB);
+    const db = new LedgerDatabase(c, log, DB);
     open.push({ db, client: c });
     return db;
   };
@@ -130,7 +129,7 @@ const entry = (ledgerId: bigint, movementKey: string, amount = 1n): EntryRow => 
     const proxy = await mongoProxy(new URL(uri ?? ""));
     // Uncompressed, so that the proxy can see which command is the commit.
     const plain = new MongoClient(proxy.url, { ...mongoTarget({ srvHost: "", uri: proxy.url })?.options, compressors: ["none"] });
-    const database = new LedgerDatabase(plain, new FakeSql(), () => undefined, DB);
+    const database = new LedgerDatabase(plain, () => undefined, DB);
     open.push({ db: database, client: plain });
     const store = new MongoLedgerStore(database);
     const { id } = await store.open(NEW);
@@ -202,7 +201,7 @@ describe.each([
   let store: LedgerStore;
   beforeAll(() => {
     c = url === null ? null : client(url);
-    db = new LedgerDatabase(c, new FakeSql(), () => undefined, DB);
+    db = new LedgerDatabase(c, () => undefined, DB);
     db.start();
     store = new MongoLedgerStore(db);
   });

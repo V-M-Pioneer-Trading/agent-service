@@ -1,29 +1,5 @@
 services:
-  mysql:
-    container_name: vnm-agent-service-db
-    restart: always
-    # Same tag production runs (infrastructure/agent-service/main.tf). Both
-    # track the latest 9.x deliberately: minor upgrades within 9 are safe in
-    # place, and the tag still blocks a silent jump to a future major. Keep
-    # the two in step — a local MySQL on a different major is a class of bug
-    # that only ever shows up in production.
-    image: mysql:9
-    ports:
-      - 3306:3306
-    environment:
-      MYSQL_ROOT_PASSWORD: example # TODO: Change this
-      MYSQL_DATABASE: vnm-agent-db
-      MYSQL_USER: 'user'
-      MYSQL_PASSWORD: 'pass' # was MYSQL_PASS, which the mysql image doesn't recognize
-    volumes:
-      - mysql_datavolume:/var/lib/mysql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-pexample"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
-  # The history (meta#573): MongoDB as a one-node replica set, which the healthcheck initiates once.
+  # Everything the service stores (meta#574): MongoDB as a one-node replica set, which the healthcheck initiates once.
   mongo:
     restart: always
     image: mongo:8.0
@@ -44,11 +20,6 @@ services:
     ports:
       - "8080:80"
     environment:
-      MYSQL_HOST: mysql  # Using the service name of MySQL container
-      MYSQL_PORT: 3306
-      MYSQL_USER: user
-      MYSQL_PASSWORD: pass
-      MYSQL_DATABASE: vnm-agent-db
       MONGODB_URI: mongodb://mongo:27017/?directConnection=true
       CORS_ALLOWED_ORIGIN: ${CORS_ALLOWED_ORIGIN:-http://localhost:3000}
       ST_GATEWAY_URL: ${ST_GATEWAY_URL:-http://host.docker.internal:3002}
@@ -62,11 +33,8 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
-      mysql:
-        condition: service_healthy
       mongo:
         condition: service_started
 
 volumes:
-  mysql_datavolume:
   mongo_datavolume:

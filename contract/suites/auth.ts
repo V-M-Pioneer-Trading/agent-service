@@ -8,7 +8,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { expectAuthError, expectJson, MSG } from '../harness/expect.ts';
+import { expectAuthError, expectHealthy, expectJson, MSG } from '../harness/expect.ts';
 import type { CenterBehaviour } from '../harness/stubs.ts';
 import { API, bearer, call, center, gateway, readerToken, tokenFor, uid, writerToken } from '../harness/world.ts';
 import * as p from '../fixtures/payloads.ts';
@@ -497,7 +497,7 @@ describe('a center that refuses connections', () => {
 
   it('health still answers 200', () =>
     refusing(async () => {
-      for (const path of ['/health', '/api/agent/health']) expectJson(await call({ path }), 200, { status: 'ok' });
+      for (const path of ['/health', '/api/agent/health']) expectHealthy(await call({ path }));
     }));
 
   it('and the center is used again once it is back', async () => {

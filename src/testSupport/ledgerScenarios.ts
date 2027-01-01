@@ -1,6 +1,6 @@
 /**
  * @file The money ledger's behaviour (meta#474), as scenarios run against any `LedgerStore`: the unit tests run them on memory,
- * the integration test on a real MySQL. They drive the HTTP routes with a fake game behind a fake st-gateway and a fake clock,
+ * the integration test on a real MongoDB. They drive the HTTP routes with a fake game behind a fake st-gateway and a fake clock,
  * and read the entries through the store. The stored copy is in memory in both. Tests import this; nothing else does.
  */
 

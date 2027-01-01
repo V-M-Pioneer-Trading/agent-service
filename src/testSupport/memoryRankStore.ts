@@ -1,4 +1,4 @@
-/** @file `RankStore` in memory, for the unit tests; `rank.integration.test.ts` runs the SQL one. */
+/** @file `RankStore` in memory, for the unit tests; `ledgerMongo.integration.test.ts` runs the MongoDB one. */
 
 import { isLaterUniverse, type Ranking, type RankStore, type StoredRank, type UniverseStatus } from "../rank/store";
 

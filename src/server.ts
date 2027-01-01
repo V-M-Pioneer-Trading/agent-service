@@ -7,7 +7,7 @@ import {
 } from "@v-m-pioneer-trading/clerk-client";
 import http from "node:http";
 import express, { type ErrorRequestHandler, type Request, type Response } from "express";
-import { COPY_LOCAL, EARNINGS_LOCAL, STORE_LOCAL, LOST_BOOKINGS_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL, RANK_LOCAL, RANK_READS_LOCAL, COPY_READS_LOCAL, HISTORY_READS_LOCAL, SERVICE_EARNINGS_LOCAL } from "./controllers/support";
+import { COPY_LOCAL, EARNINGS_LOCAL, STORE_LOCAL, LOST_BOOKINGS_LOCAL, LOST_HISTORY_ROWS_LOCAL, NOT_TAKEN_OVER_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL, RANK_LOCAL, RANK_READS_LOCAL, COPY_READS_LOCAL, HISTORY_READS_LOCAL, SERVICE_EARNINGS_LOCAL } from "./controllers/support";
 import { Copy } from "./copy";
 import { MongoCopyStore } from "./copy/mongoStore";
 import type { HistoryStore } from "./db/history";
@@ -19,7 +19,6 @@ import { Earnings } from "./ledger/earnings";
 import { MongoLedgerStore } from "./ledger/mongoStore";
 import { Rank } from "./rank";
 import { MongoRankStore } from "./rank/mongoStore";
-import { setUpDatabase } from "./db/setup";
 import { CallerGone, GatewayClient } from "./gateway/client";
 import { MAX_WAITING_COPY_READS, ReadQueue } from "./http/readQueue";
 import { UnreadableAnswer, UpstreamError, writeUpstreamError } from "./gateway/errors";
@@ -120,6 +119,10 @@ export interface AppDeps {
   readonly storeReachable?: () => boolean;
   /** Bookings the ledger has given up since the start; health tells it. None if not given. */
   readonly lostBookings?: () => number;
+  /** History rows given up since the start; health tells it. None if not given. */
+  readonly lostHistoryRows?: () => number;
+  /** Copies from MySQL that never ran on this store; health tells it. None if not given. */
+  readonly notTakenOver?: () => readonly string[];
   /** Where the autopilot gate gets its verdict (handControl.ts); automation-service on its default address if not given. */
   readonly verdictSource?: VerdictSource;
   /** Where a failed best-effort write is logged; the console's error stream if not given. */
@@ -165,6 +168,8 @@ export function createApp(deps: AppDeps) {
   app.locals[RANK_LOCAL] = deps.rank;
   app.locals[STORE_LOCAL] = deps.storeReachable ?? (() => true);
   app.locals[LOST_BOOKINGS_LOCAL] = deps.lostBookings ?? (() => 0);
+  app.locals[LOST_HISTORY_ROWS_LOCAL] = deps.lostHistoryRows ?? (() => 0);
+  app.locals[NOT_TAKEN_OVER_LOCAL] = deps.notTakenOver ?? (() => []);
   app.locals[RANK_READS_LOCAL] = new ReadQueue("rank");
   app.locals[HAND_CONTROL_LOCAL] = deps.verdictSource ?? createFetchVerdict(DEFAULT_AUTOMATION_URL);
   app.locals[ERROR_LOG_LOCAL] = deps.errorLog ?? ((line: string) => { console.error(line); });
@@ -231,32 +236,21 @@ export function createApp(deps: AppDeps) {
 }
 
 /** Startup. Every refusal exits 1 before a port is bound, like log.Fatal in Go. */
-export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export function main(env: NodeJS.ProcessEnv = process.env): void {
   let config: Config;
   try {
-    // Introspection first, before the database wait: it is instant, and a missing AUTH_INTROSPECTION_*
-    // must crash the container within the bootstrap script's liveness window rather than after a slow MySQL ping loop.
+    // A missing AUTH_INTROSPECTION_* must crash the container within the bootstrap script's liveness window.
     config = loadConfig(env);
   } catch (err) {
     console.error(err instanceof ConfigError ? err.message : err);
     process.exit(1);
   }
 
-  // Open the pool, wait for MySQL (15 pings, 2 s apart), migrate. All of it before any port is bound.
-  let sql: Awaited<ReturnType<typeof setUpDatabase>>;
-  try {
-    sql = await setUpDatabase(config.mysql);
-  } catch (err) {
-    // One line, like log.Fatal: the pool's error says what it could not reach or run.
-    console.error(err instanceof Error ? err.message : err);
-    process.exit(1);
-  }
-
   // Never waited for: the service serves everything else while MongoDB is unset or unreachable (meta#573).
   const log = (line: string) => { console.log(line); };
   const mongo = openMongo(config.mongo, log);
-  const history = new MongoHistoryStore(mongo, sql, log);
-  const books = new LedgerDatabase(mongo, sql, log);
+  const history = new MongoHistoryStore(mongo, log);
+  const books = new LedgerDatabase(mongo, log);
 
   let app: ReturnType<typeof createApp>;
   let rank: Rank;
@@ -280,6 +274,8 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
       history,
       storeReachable: () => books.reachable(),
       lostBookings: () => ledger.dropped,
+      lostHistoryRows: () => history.dropped,
+      notTakenOver: () => books.notTakenOver(),
       log: (line) => { console.log(line); },
     });
   } catch (err) {
@@ -311,7 +307,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
     server.close(() => {
       // The ledger first: the history closes the client both use.
       ledger.stop();
-      void books.stop().then(() => Promise.allSettled([history.stop(), sql.close()])).then(() => process.exit(0));
+      void books.stop().then(() => Promise.allSettled([history.stop()])).then(() => process.exit(0));
     });
     server.closeIdleConnections();
     setTimeout(() => process.exit(1), 10_000).unref();
@@ -319,9 +315,4 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => { shutdown(signal); });
 }
 
-if (require.main === module) {
-  main().catch((err: unknown) => {
-    console.error(err);
-    process.exit(1);
-  });
-}
+if (require.main === module) main();

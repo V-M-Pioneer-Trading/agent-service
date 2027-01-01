@@ -240,12 +240,11 @@ describe("the other variables keep Go's defaults", () => {
     expect(c.port).toBe(80);
     expect(c.corsAllowedOrigin).toBe("http://localhost:3000");
     expect(c.gatewayProxyUrl).toBe("http://localhost:3002/proxy");
-    expect(c.mysql).toEqual({ host: "mysql", port: "3306", user: "root", password: "example", database: "vnm-agent-db" });
   });
 
   it("empty means unset", () => {
-    const c = loadConfig(withEnv({ PORT: "", CORS_ALLOWED_ORIGIN: "", ST_GATEWAY_URL: "", MYSQL_HOST: "" }));
-    expect([c.port, c.corsAllowedOrigin, c.gatewayProxyUrl, c.mysql.host]).toEqual([80, "http://localhost:3000", "http://localhost:3002/proxy", "mysql"]);
+    const c = loadConfig(withEnv({ PORT: "", CORS_ALLOWED_ORIGIN: "", ST_GATEWAY_URL: "" }));
+    expect([c.port, c.corsAllowedOrigin, c.gatewayProxyUrl]).toEqual([80, "http://localhost:3000", "http://localhost:3002/proxy"]);
   });
 
   it("ST_GATEWAY_URL: every trailing slash trimmed, /proxy appended, a path kept as a prefix", () => {

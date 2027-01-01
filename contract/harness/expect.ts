@@ -140,3 +140,15 @@ export function expectDecodeError(res: Res, status: number, prefix = '', opts: E
   assert.ok(res.text.slice(prefix.length).trim() !== '', 'the explanation after the prefix must not be empty');
   assert.ok(res.text.endsWith('\n'), 'body should end with a newline');
 }
+
+/**
+ * A healthy answer. The suite's store is a new one, which health names as never copied from MySQL (meta#574) once the service
+ * has looked at it.
+ */
+export function expectHealthy(res: Res): void {
+  assert.equal(res.status, 200, `status (body: ${res.text.slice(0, 300)})`);
+  expectHeaders(res, JSON_TYPE, {});
+  const { notTakenOver, ...rest } = parseExact(res.text) as { notTakenOver?: unknown };
+  assert.deepEqual(rest, { status: 'ok' });
+  if (notTakenOver !== undefined) assert.deepEqual(notTakenOver, ['history', 'ledger', 'differences']);
+}

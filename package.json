@@ -25,7 +25,6 @@
     "@v-m-pioneer-trading/clerk-client": "https://github.com/V-M-Pioneer-Trading/clerk-client/releases/download/v2.0.1/v-m-pioneer-trading-clerk-client-2.0.1.tgz",
     "express": "^4.21.2",
     "mongodb": "7.10.1",
-    "mysql2": "3.26.6",
     "swagger-ui-express": "^5.0.1"
   },
   "devDependencies": {

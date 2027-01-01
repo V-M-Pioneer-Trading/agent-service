@@ -1,6 +1,6 @@
 /**
  * @file The stored copy's behaviour, as scenarios run against any `CopyStore`: the unit tests run them on memory, the integration
- * test on a real MySQL. They drive the HTTP routes (the seams the plan names) with a fake game behind a fake st-gateway, count what
+ * test on a real MongoDB. They drive the HTTP routes (the seams the plan names) with a fake game behind a fake st-gateway, count what
  * reached the game, and use a fake clock that moves one millisecond per reading. Tests import this; nothing else does.
  */
 

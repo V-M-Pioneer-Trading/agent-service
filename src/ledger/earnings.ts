@@ -257,7 +257,7 @@ export class Earnings {
     return JSON.stringify([version, owner?.symbol, owner?.headquarters]);
   }
 
-  /** `gone` says whether the caller has left: such a read is dropped when its turn comes, before it asks MySQL anything. */
+  /** `gone` says whether the caller has left: such a read is dropped when its turn comes, before it asks the store anything. */
   private read<T>(gone: Gone, fn: (view: View) => Promise<T>): Promise<T> {
     return this.queue.run(gone, async () => {
       // Before the transaction: a second connection taken inside one can lock the whole pool for good.

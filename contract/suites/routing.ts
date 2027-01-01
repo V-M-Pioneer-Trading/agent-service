@@ -4,7 +4,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { expectJson, expectNoBody, expectNotFound, relevantHeaders, TEXT_TYPE } from '../harness/expect.ts';
+import { expectHealthy, expectJson, expectNoBody, expectNotFound, relevantHeaders, TEXT_TYPE } from '../harness/expect.ts';
 import { API, bearer, call, center, gateway, readerToken, uid, writerToken } from '../harness/world.ts';
 import * as p from '../fixtures/payloads.ts';
 import { allRoutes } from '../fixtures/routes.ts';
@@ -185,8 +185,8 @@ describe('percent-decoding', () => {
   });
 
   it('decodes the whole health path', async () => {
-    expectJson(await call({ path: '/%68%65%61%6C%74%68' }), 200, { status: 'ok' });
-    expectJson(await call({ path: '/api/agent/%68ealth' }), 200, { status: 'ok' });
+    expectHealthy(await call({ path: '/%68%65%61%6C%74%68' }));
+    expectHealthy(await call({ path: '/api/agent/%68ealth' }));
   });
 
   it('an encoded slash is a slash: the segment splits and no route matches [net-http-text]', async () => {
@@ -246,7 +246,7 @@ describe('percent-decoding', () => {
     });
   }
 
-  it('GET /contracts/{id}/deliveries decodes the id before it reaches MySQL', async () => {
+  it('GET /contracts/{id}/deliveries decodes the id before it reaches the store', async () => {
     const id = uid('DEC');
     const written = await call({
       method: 'POST',

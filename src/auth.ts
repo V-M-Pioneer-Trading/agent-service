@@ -30,7 +30,7 @@ export const routePolicy: Policy = {
   "POST /api/agent/v1/ships/:shipSymbol/purchase": SCOPE_FLEET_CONTROL,
   "POST /api/agent/v1/ships/:shipSymbol/sell": SCOPE_FLEET_CONTROL,
   "POST /api/agent/v1/contracts/:contractId/deliveries": SCOPE_FLEET_CONTROL,
-  // The stored copy of the game (meta#297, meta#199): its reads come from our own MySQL and never reach the game, so a visitor with no header is served (a presented token is still verified, a bad one is a 401); what changes it, or the game's call it makes, needs fleet:control.
+  // The stored copy of the game (meta#297, meta#199): its reads come from our own store and never reach the game, so a visitor with no header is served (a presented token is still verified, a bad one is a 401); what changes it, or the game's call it makes, needs fleet:control.
   "GET /api/agent/v1/copy": "none",
   "GET /api/agent/v1/copy/agent": "none",
   "GET /api/agent/v1/copy/ships": "none",
@@ -39,7 +39,7 @@ export const routePolicy: Policy = {
   "GET /api/agent/v1/copy/differences": "none",
   "POST /api/agent/v1/copy/reconcile": SCOPE_FLEET_CONTROL,
   "POST /api/agent/v1/copy/apply": SCOPE_FLEET_CONTROL,
-  // What the money ledger says was earned (meta#475): public like the copy's reads, from our own MySQL.
+  // What the money ledger says was earned (meta#475): public like the copy's reads, from our own store.
   "GET /api/agent/v1/earnings": "none",
   "GET /api/agent/v1/earnings/ships": "none",
   "GET /api/agent/v1/earnings/kinds": "none",

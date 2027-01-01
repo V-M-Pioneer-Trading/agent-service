@@ -1,5 +1,5 @@
 /**
- * @file The ledger's store in memory, for tests: the same contract as `SqlLedgerStore` (ledger/store.ts), so one scenario runs on
+ * @file The ledger's store in memory, for tests: the same contract as `MongoLedgerStore` (ledger/mongoStore.ts), so one scenario runs on
  * both. A transaction works on a copy of the state and replaces the state when it resolves.
  */
 

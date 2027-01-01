@@ -15,6 +15,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { HELD_RETRY_MS, HeldQueue, MAX_HELD } from "../db/heldQueue";
 import { instantOfTime, isZeroTime } from "../db/time";
 import type { UnencodableTime } from "../gateway/json";
 import { settle } from "./settle";
@@ -130,9 +131,9 @@ const confirmsItself = (m: Recorded, accountedCredits: bigint): boolean => m.age
 
 const orNull = (text: string): string | null => (text === "" ? null : text);
 
-/** The most bookings kept for a store that is away; some hours of trading. */
-export const MAX_HELD_BOOKINGS = 500;
-export const HELD_RETRY_MS = 5000;
+/** The most bookings kept for a store that is away. */
+export const MAX_HELD_BOOKINGS = MAX_HELD;
+export { HELD_RETRY_MS };
 
 const reason = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const named = (m: Recorded): string =>
@@ -141,18 +142,24 @@ const named = (m: Recorded): string =>
 export class Ledger {
   private readonly store: LedgerStore;
   private readonly log: (line: string) => void;
-  private readonly retryMs: number;
-  /** Bookings the store did not take, oldest first. Memory only: a restart loses them. */
-  private readonly held: Recorded[] = [];
-  private timer: NodeJS.Timeout | undefined;
-  private draining = false;
-  private stopped = false;
-  private droppedCount = 0;
+  /** Bookings the store did not take. Writing one again is safe: a movement has one key in its ledger, and one that did land is not added twice. */
+  private readonly held: HeldQueue<Recorded>;
 
   constructor(store: LedgerStore, log: (line: string) => void, retryMs: number = HELD_RETRY_MS) {
     this.store = store;
     this.log = log;
-    this.retryMs = retryMs;
+    this.held = new HeldQueue<Recorded>(
+      {
+        // Patient: held against the callers' limit, a store that is only slow would never get past the first one.
+        write: (m) => this.write(m, true),
+        retryable: (err) => this.store.retryable?.(err) === true,
+        failed: (m, err) => { this.log(`ledger: failed to record a ${m.type}: ${reason(err)}`); },
+        dropped: (m) => { this.log(`ledger: dropped, ${String(MAX_HELD_BOOKINGS)} bookings are waiting already: ${named(m)}`); },
+        stored: (count, waiting) => { this.log(`ledger: stored ${String(count)} held bookings, ${String(waiting)} still waiting`); },
+        lost: (m) => { this.log(`ledger: lost at the stop: ${named(m)}`); },
+      },
+      retryMs,
+    );
   }
 
   /**
@@ -161,80 +168,39 @@ export class Ledger {
    */
   async record(movement: Recorded): Promise<bigint | null> {
     // Behind a held one it waits its turn: the order decides what opens a ledger and what came before that.
-    if (this.held.length > 0) {
-      this.hold(movement);
+    if (this.held.waiting > 0) {
+      this.held.hold(movement);
       return null;
     }
     try {
       return await this.write(movement);
     } catch (err) {
       this.log(`ledger: failed to record a ${movement.type}: ${reason(err)}`);
-      if (this.store.retryable?.(err) === true) this.hold(movement);
+      if (this.store.retryable?.(err) === true) this.held.hold(movement);
       return null;
     }
   }
 
   /** Bookings the store has not taken yet. */
   get waiting(): number {
-    return this.held.length;
+    return this.held.waiting;
   }
 
   /** Bookings given up since the start because too many were waiting; health tells it. */
   get dropped(): number {
-    return this.droppedCount;
+    return this.held.dropped;
   }
 
   /** Ends the retries and names what is lost with them. */
   stop(): void {
-    this.stopped = true;
-    clearTimeout(this.timer);
-    for (const m of this.held.splice(0)) this.log(`ledger: lost at the stop: ${named(m)}`);
-  }
-
-  /** Writing it again is safe: a movement has one key in its ledger, and one that did land is not added twice. */
-  private hold(movement: Recorded): void {
-    if (this.held.length >= MAX_HELD_BOOKINGS) {
-      this.droppedCount++;
-      this.log(`ledger: dropped, ${String(MAX_HELD_BOOKINGS)} bookings are waiting already: ${named(movement)}`);
-      return;
-    }
-    this.held.push(movement);
-    this.retryLater();
-  }
-
-  private retryLater(): void {
-    if (this.stopped || this.draining || this.timer !== undefined) return;
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      void this.drain();
-    }, this.retryMs);
-    this.timer.unref();
-  }
-
-  private async drain(): Promise<void> {
-    this.draining = true;
-    let stored = 0;
-    for (let next = this.held[0]; next !== undefined && !this.stopped; next = this.held[0]) {
-      try {
-        // Patient: held against the callers' limit, a store that is only slow would never get past the first one.
-        await this.write(next, true);
-        stored++;
-      } catch (err) {
-        if (this.store.retryable?.(err) === true) break;
-        this.log(`ledger: failed to record a ${next.type}: ${reason(err)}`);
-      }
-      this.held.shift();
-    }
-    this.draining = false;
-    if (stored > 0) this.log(`ledger: stored ${String(stored)} held bookings, ${String(this.held.length)} still waiting`);
-    if (this.held.length > 0) this.retryLater();
+    this.held.stop();
   }
 
   /** Never rejects. */
   async compare(read: GameRead): Promise<void> {
     // The game's credits hold what is still waiting here: booked as a difference now, it would be counted twice.
-    if (this.held.length > 0) {
-      this.log(`ledger: not compared with the game, ${String(this.held.length)} bookings are still waiting`);
+    if (this.held.waiting > 0) {
+      this.log(`ledger: not compared with the game, ${String(this.held.waiting)} bookings are still waiting`);
       return;
     }
     try {

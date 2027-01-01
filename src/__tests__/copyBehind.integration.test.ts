@@ -16,7 +16,6 @@ import { Ledger } from "../ledger";
 import { MongoLedgerStore } from "../ledger/mongoStore";
 import { createTestApp, stubCentre } from "../testSupport/createTestApp";
 import { agent, FakeGame, line, ship, type Json } from "../testSupport/fakeGame";
-import { FakeSql } from "../testSupport/fakeSql";
 import { MemoryHistoryStore } from "../testSupport/memoryHistory";
 import { mongoProxy, type MongoProxy } from "../testSupport/mongoProxy";
 
@@ -40,7 +39,7 @@ const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
   const run = () => {
     const client = openMongo({ srvHost: "", uri: proxy.url }, () => undefined);
     if (client === null) throw new Error("no client");
-    const db = new LedgerDatabase(client, new FakeSql(), () => undefined, DB);
+    const db = new LedgerDatabase(client, () => undefined, DB);
     const ledger = new Ledger(new MongoLedgerStore(db), () => undefined, 200);
     const gateway = new GatewayClient(`${url}/proxy`);
     const copy = new Copy({ store: new MongoCopyStore(db), ledger, gateway, log: () => undefined });

@@ -1,6 +1,6 @@
 /**
  * @file A store call the driver never ends (meta#574): with wire compression a connection that closes between the
- * compression and the write leaves the call waiting for ever. Neither the writers' line nor the one-off copy may be held by
+ * compression and the write leaves the call waiting for ever. Neither the writers' line nor the start may be held by
  * it. Compression is off in the service; these tests turn it on to get the fault. With TEST_MONGODB_URI set.
  */
 
@@ -10,7 +10,6 @@ import { LedgerDatabase } from "../db/ledgerDatabase";
 import { openMongo } from "../db/mongo";
 import { Ledger, type Recorded } from "../ledger";
 import { MongoLedgerStore } from "../ledger/mongoStore";
-import { FakeSql } from "../testSupport/fakeSql";
 import { mongoProxy } from "../testSupport/mongoProxy";
 
 const uri = process.env.TEST_MONGODB_URI;
@@ -29,7 +28,7 @@ const sale = (n: number): Recorded => ({
   subject: "IRON", units: 1n, contractId: "", gameTime: null, receivedAt: T0 + n, recordedAt: T0 + n, answerStamp: T0 + n, label: null,
 });
 
-/** The client as it is, but `bulkWrite` never ends the first `times` it is called. */
+/** The client as it is, but `createIndexes` never ends the first `times` it is called. */
 const neverEnds = (real: MongoClient, times: number): MongoClient => {
   let left = times;
   const db = (name: string): Db => {
@@ -43,7 +42,7 @@ const neverEnds = (real: MongoClient, times: number): MongoClient => {
         return (collection: string) =>
           new Proxy(target.collection(collection), {
             get(c, p) {
-              if (p === "insertOne" && collection === "migrations" && left > 0) {
+              if (p === "createIndexes" && left > 0) {
                 left--;
                 return () => new Promise(() => undefined);
               }
@@ -69,7 +68,7 @@ const neverEnds = (real: MongoClient, times: number): MongoClient => {
   const open: { db: LedgerDatabase; client: MongoClient }[] = [];
   const log: string[] = [];
   const connect = (c: MongoClient, name: string = DB): LedgerDatabase => {
-    const db = new LedgerDatabase(c, new FakeSql(), (l) => log.push(l), name, STUCK_MS);
+    const db = new LedgerDatabase(c, (l) => log.push(l), name, STUCK_MS);
     open.push({ db, client: c });
     return db;
   };
@@ -104,11 +103,11 @@ const neverEnds = (real: MongoClient, times: number): MongoClient => {
     expect(log.filter((l) => l.includes("no end within"))).toHaveLength(1);
   });
 
-  it("does not hold the one-off copy: it fails, says so and is tried again", async () => {
+  it("does not hold the start: it is given up, said and tried again", async () => {
     const db = connect(neverEnds(client(uri ?? ""), 1));
     db.start(100);
-    while (!log.some((l) => l.includes("store is reachable and the ledger is copied"))) await pause(50);
-    expect(log.filter((l) => l.startsWith("ledger copy: no end within"))).toHaveLength(1);
+    while (!log.some((l) => l.includes("the store is reachable"))) await pause(50);
+    expect(log.filter((l) => l.startsWith("ledger store: no end within"))).toHaveLength(1);
     expect(log.filter((l) => l.startsWith("ledger: not ready"))).toHaveLength(1);
   });
 
@@ -163,7 +162,7 @@ const neverEnds = (real: MongoClient, times: number): MongoClient => {
     }
   });
 
-  it("copies after connections were cut at the start, with compression on", async () => {
+  it("starts after connections were cut at the start, with compression on", async () => {
     const proxy = await mongoProxy(new URL(uri ?? ""));
     try {
       for (let delay = 0; delay < 12; delay++) {
@@ -174,7 +173,8 @@ const neverEnds = (real: MongoClient, times: number): MongoClient => {
         db.start(100);
         await pause(delay * 3);
         proxy.cutAll();
-        while ((await admin.db(name).collection("migrations").countDocuments({ copiedAt: { $exists: true } })) === 0) await pause(100);
+        // Ready once a read gets through.
+        while (!(await db.read(() => Promise.resolve(true)).catch(() => false))) await pause(100);
       }
     } finally {
       await proxy.close();
@@ -194,7 +194,7 @@ const neverEnds = (real: MongoClient, times: number): MongoClient => {
     const own = client(proxy.url);
     const admin = new MongoClient(uri ?? "", { runtimeAdapters: { os } });
     const log: string[] = [];
-    const database = new LedgerDatabase(own, new FakeSql(), (l) => log.push(l), name);
+    const database = new LedgerDatabase(own, (l) => log.push(l), name);
     const ledger = new Ledger(new MongoLedgerStore(database), (l) => log.push(l), 200);
     const stored = async (): Promise<number[]> =>
       (await admin.db(name).collection("ledgerEntries").find({}, { sort: { _id: 1 } }).toArray()).map((e) => Number(e.units));

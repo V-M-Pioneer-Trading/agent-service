@@ -33,7 +33,6 @@ flowchart LR
     gateway["st-gateway<br/>shared rate budget"]
     st["SpaceTraders API"]
     mongo[("MongoDB<br/>history, ledger, rank,<br/>stored copy")]
-    mysql[("MySQL<br/>read once, until removed")]
     auth["auth-service<br/>POST /auth/v1/introspect"]
 
     browser -->|"Clerk session<br/>(human)"| router
@@ -46,7 +45,6 @@ flowchart LR
     client -->|"session forwarded →<br/>interactive / background lane"| gateway
     gateway --> st
     store --> mongo
-    router --> mysql
 ```
 
 agent-service verifies no token itself (auth-design.md decision 21). It sends the bearer it
@@ -126,7 +124,7 @@ sequenceDiagram
 ### Prerequisites
 
 * Node 24 (`engines` in `package.json`)
-* Docker, for the MySQL and MongoDB containers
+* Docker, for the MongoDB container
 * A reachable auth-service and its introspection secret — **the service refuses to start
   without `AUTH_INTROSPECTION_URL` and `AUTH_INTROSPECTION_SECRET`.** `meta/docker-compose.yml`
   runs one on `localhost:8082` with the secret `local-dev-introspection-secret`.
@@ -136,12 +134,11 @@ sequenceDiagram
 ```bash
 export AUTH_INTROSPECTION_URL=http://localhost:8082/auth/v1/introspect   # the FULL endpoint URL
 export AUTH_INTROSPECTION_SECRET=local-dev-introspection-secret
-docker compose up -d mysql mongo                                          # MySQL on :3306, MongoDB on :27017
+docker compose up -d mongo                                                # MongoDB on :27017
 
 npm ci --ignore-scripts
 npm run build
-MYSQL_HOST=127.0.0.1 MYSQL_USER=user MYSQL_PASSWORD=pass \
-  MONGODB_URI='mongodb://localhost:27017/?directConnection=true' PORT=8080 npm start
+MONGODB_URI='mongodb://localhost:27017/?directConnection=true' PORT=8080 npm start
 ```
 
 `PORT` matters: the service defaults to port 80 to match its deployment, and binding 80
@@ -176,12 +173,11 @@ request there with auto-merge on, which lands on `main` once meta's required che
 
 ```bash
 npm test                              # jest; no network needed
-TEST_MYSQL_HOST=127.0.0.1 npm test    # also runs the real-MySQL integration tests (what CI does)
-TEST_MONGODB_URI='mongodb://127.0.0.1:27017/?directConnection=true' npm test   # and the MongoDB ones; they DROP database `agent`
-node scripts/run-contract.cjs          # the black-box contract suite against this build (needs MySQL and MongoDB; see contract/README.md)
+TEST_MONGODB_URI='mongodb://127.0.0.1:27017/?directConnection=true' npm test   # also the MongoDB ones (what CI does); they DROP database `agent`
+node scripts/run-contract.cjs          # the black-box contract suite against this build (needs MongoDB; see contract/README.md)
 ```
 
-The DB layer is exercised through a fake `Sql` door, the gateway through a stub HTTP server and
+The stores are exercised through in-memory twins and on a real MongoDB replica set, the gateway through a stub HTTP server and
 auth-service through a stub centre on loopback. `contract/` is a black-box HTTP suite that starts
 the built image (or process) and plays st-gateway and auth-service itself; CI runs it as the
 `contract` job.
@@ -189,8 +185,8 @@ the built image (or process) and plays st-gateway and auth-service itself; CI ru
 ## Deploying and rolling back
 
 CI (`.github/workflows/container.yml`) reports three required checks on every pull request:
-`test` (dependency allowlist, audit, typecheck, build, spec freshness, unit tests with a real
-MySQL and MongoDB), `contract` (the contract suite against the image) and `image` (a push-less build of the
+`test` (dependency allowlist, audit, typecheck, build, spec freshness, unit and integration tests with a real
+MongoDB), `contract` (the contract suite against the image) and `image` (a push-less build of the
 arm64 image). A push to `main` builds and pushes
 `ghcr.io/v-m-pioneer-trading/agent-service:latest` and `:sha-<40 hex>`, then redeploys through
 SSM on the shared host, but only when that commit is still the tip of `main`. A `v*` tag pushes
@@ -211,8 +207,10 @@ aws ssm send-command --region eu-central-1 \
 
 A rollback is not sticky: the next merge to `main`, or a `terraform apply` that changes the
 document, redeploys `:latest`. Follow a rollback with a revert PR on `main` before anything else
-merges there, and check that `main`'s CI deploy is idle first. The MySQL schema is the one the
-earlier Go implementation used, unchanged, so a rollback across the cutover needs no data change.
+merges there, and check that `main`'s CI deploy is idle first.
+
+An image from before MySQL was removed (meta#574) needs its `MYSQL_*` settings and a MySQL server to start. One from before
+the data moved to MongoDB also reads MySQL as it was at that move: what was written to MongoDB since is not there.
 
 A memory cap for the container (`--memory` on its `docker run`, and/or
 `NODE_OPTIONS=--max-old-space-size=…`) belongs in the bootstrap document in infrastructure: a client
@@ -311,15 +309,10 @@ That inconsistency is deliberate for now — see known limitations.
 | `AUTOMATION_SERVICE_URL` | `http://localhost:3003/api/automation/v1` | automation-service base URL, asked before a hand purchase or sell on a ship (409 `ship_on_autopilot` when the autopilot drives it; 503 `autopilot_state_unavailable` when that cannot be confirmed; a refused connection, a name that does not resolve (`ENOTFOUND`: on a docker network a stopped or removed container has no name) or 404 allows; a timeout, temporary resolver failure (`EAI_AGAIN`), other network error, 5xx or unreadable body is 503; a wrong host name does not resolve either, so it opens the gate and the warning is the only sign). Trailing slashes trimmed; logged at startup |
 | `CORS_ALLOWED_ORIGIN` | `http://localhost:3000` | The single frontend origin allowed to call this service |
 | `PORT` | `80` | Listen port |
-| `MYSQL_HOST` | `mysql` | |
-| `MYSQL_PORT` | `3306` | |
-| `MYSQL_USER` | `root` | |
-| `MYSQL_PASSWORD` | `example` | Special characters are safe — the pool is built from a config object, not a connection string |
-| `MYSQL_DATABASE` | `vnm-agent-db` | |
 | `MONGODB_SRV_HOST` | none | Production: the Atlas host. TLS, and sign-in as the host's AWS role (no password). Wins over `MONGODB_URI` |
-| `MONGODB_URI` | none | Local runs and tests. With neither set, or an unusable one, the service runs; the history, the ledger, the earnings reads and the rank are unavailable |
+| `MONGODB_URI` | none | Local runs and tests. With neither set, or an unusable one, the service runs; whatever is stored (history, ledger, earnings, rank, the copy) is unavailable |
 
-Both `AUTH_INTROSPECTION_*` variables are required and read before the database wait, so a
+Both `AUTH_INTROSPECTION_*` variables are required and read before anything else, so a
 missing one crashes the container immediately with a message naming the variable. Everything
 else has a working default. `CLERK_JWT_KEY` / `CLERK_ISSUER` are no longer read.
 
@@ -327,18 +320,25 @@ else has a working default. `CLERK_JWT_KEY` / `CLERK_ISSUER` are no longer read.
 
 Transactions, contract deliveries and contracts are kept in MongoDB, database `agent`, collections `transactions`,
 `contractDeliveries` and `contracts` (`src/db/mongoHistory.ts`, meta#573). Ship symbols and contract ids match without
-regard to case or accents, times are whole seconds, and the service refuses what MySQL's columns refused (`db/columns.ts`).
+regard to case or accents, times are whole seconds, and a row whose values are too long or too big is refused (`db/columns.ts`).
 
-On start the history that MySQL holds is copied once (`db/historyCopy.ts`); MySQL is only read, and a marker written
-last says it is done. Until then history reads answer 500 and writes are recorded. The log lines that report it:
-`history copied from MySQL in … ms: transactions mysql=… mongodb=…` (later starts: `history already copied …`),
-`history: not ready, trying again every 30 s: …`, and `history read took … ms` / `history write took … ms` for the first
-five of each. With MongoDB unreachable a history read fails within a few seconds with `the history store is unavailable`
+The log lines that report it are `history: not ready, trying again every 30 s: …` and `history read took … ms` /
+`history write took … ms` for the first five of each. With MongoDB unreachable a history read fails within a few seconds with `the history store is unavailable`
 and the reason is logged. No request waits longer than 3 s for the history: a write that takes longer counts as failed (the
 trade answers as usual, a delivery record answers 500), goes on, and logs `history write landed after … ms` or `history
 write failed after … ms`. Every failed write is logged with its row. `/health` and everything that does not use the history keep answering.
 
-A rollback to an image from before this records history in MySQL again, which is not copied later.
+A trade or delivery row the store did not take is kept in memory and stored later (meta#631), at most 500, one at a time,
+every 5 s until the store takes it (`db/heldQueue.ts`, as for the ledger's bookings). Its `_id` is set before the first try,
+so a write that did land is not added twice and a list shows the rows in the order they were recorded. While any wait, a new
+row joins them without being tried: the trade answers at once, and a delivery record answers 500 although its row is kept, so
+sending it again makes a second row. The log of the failed write says `the row is kept and stored later` or `the row is
+dropped`; only a dropped one is to be written again by hand. A row is tried again only after an error that can pass (the
+store away or not answering in time, changing its primary or shutting down, its address not looked up). A row the store refuses for good, or fails with any other
+error, is dropped at once, on the first try or a later one, and the rows behind it go on. Such a row and one more than 500
+are logged as `history: dropped, …` with the row, and health adds `"lostHistoryRows": <number dropped since the start>` until a restart. A restart loses the waiting
+rows: a stop logs each (`history: lost at the stop: …`), a killed process does not, and their rows are then only in the log
+lines of the failed writes. Nothing waiting is on disk.
 
 ### The ledger and the rank
 
@@ -346,11 +346,7 @@ The money ledger and our rank are kept in the same database, collections `ledger
 `rank` and `counters` (`src/ledger/mongoStore.ts`, `src/rank/mongoStore.ts`, meta#574). Money is int64, times are UTC to the
 millisecond. Booking a movement and settling a read are each one MongoDB transaction.
 
-On start what MySQL holds is copied once (`db/ledgerCopy.ts`); MySQL is only read. The copy begins only into empty
-collections, writes over its own half after a break-off, and is marked done in `migrations` only when every count, sum of
-money and row agree. It logs one line: `ledger copied from MySQL in … ms: ledgers mysql=… mongodb=…, entries …, cycles …,
-rank …; all rows match field for field` (later starts: `ledger already copied …`). Until then the earnings and rank reads
-answer 500, and a booking waits in memory and is made after the copy; a restart meanwhile loses the waiting ones, and the
+Until the indexes are made a read answers 500 and a booking waits in memory; a restart meanwhile loses the waiting ones, and the
 next reconcile shows them as a `difference`.
 
 MongoDB's transfer is limited, so reads move little (`ledgerTransfer.integration.test.ts` measures it at 35,000 entries):
@@ -372,6 +368,11 @@ driver has not ended after 15 s is given up (`… no end within 15000 ms, given 
 start copy; such a call keeps one of the 5 connections until a restart. With all 5 held every ledger, rank and history
 call fails after 2 s until the service is restarted; nothing restarts it by itself. `/health` stays 200 and adds
 `"store": "unavailable"`.
+
+**Never copied from MySQL.** On a store without the markers of the one-off copies in `migrations` (history, ledger,
+differences) the service starts, logs one line that names the missing ones, and health adds `"notTakenOver": [...]`. That is
+expected on a new installation, and stays there. On an older one it means that data was not moved: run an image that still
+copies against the store first.
 
 A booking the store did not take is kept in memory, at most 500, and stored in the order it came, every 5 s until the store
 takes it; a booking already there is not added twice. Such a retry has no caller waiting and is not held to the 3 s, so a store that is only slow gets through them one by one. While any wait, a reconcile does not compare the ledger with the game
@@ -426,9 +427,8 @@ with no retry, and a strict comparison would drop a real second transfer in the 
 older than its row; the stored agent's credits alone still follow a balance the ledger vouches for.
 
 **Where it is kept** (meta#574): collections `copyShips`, `copyContracts`, `copyAgent`, `copyState` and `copyDifferences`.
-The copy is not taken over from MySQL: the first reconcile after the move fills it, as a first load, and the reads answer 503
-until then. The differences are taken over with their ids (log line `copy differences copied from MySQL: …`), and new ids go
-on after MySQL's highest one, so automation-service's cursor misses and repeats none. A process keeps the copy it has read
+Difference ids only grow, also across a restart and a prune: automation-service pages by them.
+A process keeps the copy it has read
 and answers from it without asking MongoDB until it writes the copy again or an action is answered, and for a minute at most;
 then it asks whether the copy changed, and only for what did.
 
@@ -447,12 +447,7 @@ tried again after 5 s, then 10 s, then 15 s, or up to 60 s while the game does n
 is followed by the next no sooner than 15 s later, and at once when the store itself was silent in between. Health says why copy
 reads are refused (`"copyBehind"`), also for a copy that no reconcile has stored yet, once somebody has read it.
 
-**Rollback runbook.** An image from before the move reads the copy tables as they were at the move. Empty `copy_ship`,
-`copy_contract` and `copy_agent` before starting it, so that its first reconcile is a first load and serves no stale ship.
-Rolling forward again, empty the collections `copyShips`, `copyContracts` and `copyAgent` first. The difference rows
-the older image found in MySQL meanwhile are **not** taken over then (the take-over runs once): pull them before rolling
-forward if they are wanted. **Never include `ledger` or
-`ledger_entry` or `ledger_cycle`** in that or any truncation: they are not a copy of anything, and MongoDB was filled from them.
+**Never truncate `ledgers`, `ledgerEntries`, `ledgerCycles` or `counters`**: they are not a copy of anything.
 
 ### The money ledger
 
@@ -514,10 +509,6 @@ in one route: one that names where it goes, then the one that took in most, then
 known, no running ledger, or begun before it counted). Callers of one window share one read and get the same bytes; each of
 them counts against the limit of 20 above.
 
-A rollback to the image before meta#574 reads the ledger in MySQL as it was at the copy: what was booked in MongoDB since
-is not there, and what that image books is not copied again. The next reconcile on either side shows the gap as a
-`difference`.
-
 ### Tunable values
 
 These are constants in the source rather than environment variables, because none of them has
@@ -548,32 +539,24 @@ ever needed to differ between environments.
 | default / max `limit` | 100 / 1000 | `src/controllers/history.controller.ts` | `GET /transactions` page size and ceiling |
 | `headersTimeout` / `requestTimeout` | 10s / 30s | `src/server.ts` | Slow inbound clients |
 | `keepAliveTimeout` | 120s | `src/server.ts` | Keep-alive connections |
-| pool lifetime | 3m | `src/db/sql.ts` | Connection recycling, well inside MySQL's `wait_timeout` |
-| pool size | 16 | `src/db/sql.ts` | Connections |
-| ping attempts × delay | 15 × 2s | `src/db/setup.ts` | How long startup waits for MySQL |
+| MongoDB timeouts and pool | 2 s to connect and select, 3 s a write, pool of 5 | `src/db/mongo.ts` | How long a request waits for the store, and how many connections it holds |
+| read deadline | 10 s | `src/db/ledgerDatabase.ts` | A read of the ledger, the rank or the copy |
 
 ## Storage
 
-The history, the ledger and the rank are in MongoDB (above); their MySQL tables are only read by the one-off copies. They and the five old copy tables are created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
-`information_schema` before widening a column or adding an index, so a boot against an
-up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
+MongoDB, database `agent`, on a replica set (transactions need one). The indexes are made when the service starts.
 
-| Table | Written by | Read by |
+| Collection | Written by | Read by |
 |---|---|---|
-| `contracts`, `contract_deliveries`, `transactions` | nothing since meta#573 | the one-off copy into MongoDB |
-| `copy_ship`, `copy_contract`, `copy_agent`, `copy_state` | nothing since meta#574 | nothing |
-| `copy_difference` | nothing since meta#574 | the one-off take-over into MongoDB |
-| `rank_state` | the hourly rank walk; a reconcile's status read writes the reset date and next reset time | `GET /rank` (one row) |
-| `ledger_cycle` | `POST /earnings/cycles` | the routes read (one row per finished cycle and ledger; kept forever) |
-| `ledger`, `ledger_entry` | every applied answer that moved credits; a reconcile writes `difference` rows and the `checked_*`, `reset_date` and `ended_at` columns | the `/earnings` routes (one ledger per agent and headquarters, one row per movement; kept forever) |
+| `transactions`, `contractDeliveries` | the trade, purchase and delivery routes | `GET /transactions`, the deliveries reads |
+| `contracts` | accept and fulfil | nothing |
+| `copyShips`, `copyContracts`, `copyAgent`, `copyState`, `copyDifferences` | applied answers and reconciles | the `/copy` reads |
+| `rank` | the hourly rank walk; a reconcile's status read | `GET /rank` |
+| `ledgerCycles` | `POST /earnings/cycles` | the routes read (one per finished cycle and ledger; kept forever) |
+| `ledgers`, `ledgerEntries` | every applied answer that moved credits; a reconcile writes `difference` entries | the `/earnings` routes (kept forever) |
+| `counters`, `migrations` | ids; markers of the one-off copies from MySQL | |
 
-Money columns are `BIGINT`. A late-game agent's credit balance passes `INT`'s ceiling of
-2,147,483,647, at which point MySQL in strict mode rejects the insert and in non-strict mode
-silently clamps it.
-
-Both ends of the connection are pinned to UTC. MySQL converts `TIMESTAMP` columns to the
-session time zone on the way in and back out, so without that pinning every recorded time
-round-trips to a different instant.
+Money is int64 (a late-game balance passes int32), times are UTC.
 
 ## Known limitations
 
@@ -585,21 +568,14 @@ Things this implementation deliberately does not do, and honest gaps.
   there is no cache and no local fallback by design.
 * **History writes are best-effort.** A purchase that succeeds upstream but fails to persist
   returns 200 and logs the failure. The game state cannot be rolled back, so the history is
-  allowed to be incomplete; there is no retry, no outbox, and no reconciliation job.
+  allowed to be incomplete: a row is tried again from memory only (see The history), there is no outbox on disk and no
+  reconciliation job.
 * **Error bodies are not one shape.** Auth rejections are JSON; validation and upstream errors
   are plain text. Unifying them would change the wire format for existing consumers.
 * **An upstream 401 is indistinguishable at the status-code level from an invalid session.** It means st-gateway's injected credential was rejected (auth-service has no
   token, or a universe reset), not that the caller did anything wrong; read the body.
 * **`contracts` is written but never read.** It is populated on accept and fulfil against a
   reporting need that does not exist yet.
-* **Migrations run at startup with no locking.** Two instances booting simultaneously against a
-  fresh database can race on `CREATE INDEX`. In practice this deployment runs one instance.
-* **`TIMESTAMP` columns stop working in 2038.** Not a concern for a game service, noted so the
-  choice is a choice.
-* **The MySQL DDL is checked against a real server only in CI.** Unit tests use a fake `Sql`;
-  `mysql.integration.test.ts` runs the migration and the queries on a real MySQL when
-  `TEST_MYSQL_HOST` is set.
-
 ## References
 
 * SpaceTraders API — https://spacetraders.stoplight.io/docs/spacetraders/11f2735b75b02-space-traders-api
