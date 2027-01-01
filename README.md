@@ -357,6 +357,11 @@ start copy; such a call keeps one of the 5 connections until a restart. With all
 call fails after 2 s until the service is restarted; nothing restarts it by itself. `/health` stays 200 and adds
 `"store": "unavailable"`.
 
+**Never copied from MySQL.** On a store without the markers of the one-off copies in `migrations` (history, ledger,
+differences) the service starts, logs one line that names the missing ones, and health adds `"notTakenOver": [...]`. That is
+expected on a new installation, and stays there. On an older one it means that data was not moved: run an image that still
+copies against the store first.
+
 A booking the store did not take is kept in memory, at most 500, and stored in the order it came, every 5 s until the store
 takes it; a booking already there is not added twice. Such a retry has no caller waiting and is not held to the 3 s, so a store that is only slow gets through them one by one. While any wait, a reconcile does not compare the ledger with the game
 (`ledger: not compared with the game …`). One more than 500 is dropped: logged with its type, amount, time and ship, and health adds `"lostBookings": <number dropped since the start>` until a restart. A restart loses the waiting ones and logs

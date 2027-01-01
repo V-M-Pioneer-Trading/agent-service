@@ -23,6 +23,7 @@ export const COPY_LOCAL = "copy";
 export const STORE_LOCAL = "store";
 /** `() => number`: bookings the ledger has given up since the start. */
 export const LOST_BOOKINGS_LOCAL = "lostBookings";
+export const NOT_TAKEN_OVER_LOCAL = "notTakenOver";
 export const EARNINGS_LOCAL = "earnings";
 export const RANK_LOCAL = "rank";
 export const RANK_READS_LOCAL = "rankReads";
