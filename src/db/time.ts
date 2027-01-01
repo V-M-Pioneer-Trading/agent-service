@@ -1,11 +1,5 @@
 /**
- * @file Times on their way into and out of MySQL, the way the Go service does them with
- * go-sql-driver/mysql (src/db) and `time.Time`.
- *
- * The session time zone is UTC (pool.ts), so a time is sent as the UTC text
- * `YYYY-MM-DD HH:MM:SS[.ffffff]`, microseconds truncated like the driver does. MySQL rounds a
- * TIMESTAMP(0) to the whole second on its own (".4" down, ".6" up) and refuses what is outside
- * 1970..2038; the insert then fails and the caller's best-effort persistence logs it.
+ * @file Times the way the Go service wrote them: instants with nanoseconds, and RFC 3339 in UTC.
  */
 
 import { timeInstant } from "../gateway/decode";
@@ -45,13 +39,6 @@ function fields(t: Instant): { date: string; clock: string } {
   };
 }
 
-/** The parameter text for a TIMESTAMP column. */
-export function toSqlTime(t: Instant): string {
-  const { date, clock } = fields(t);
-  const micro = Math.floor(t.nanos / 1000);
-  return `${date} ${clock}${micro > 0 ? `.${pad(micro, 6)}` : ""}`;
-}
-
 /** Go's RFC 3339 encoding of a UTC time: `Z`, and the shortest exact fraction. */
 export function toRfc3339(t: Instant): string {
   const { date, clock } = fields(t);
@@ -59,19 +46,5 @@ export function toRfc3339(t: Instant): string {
   return `${date}T${clock}${fraction === "" ? "" : `.${fraction}`}Z`;
 }
 
-/** A TIMESTAMP(0) as MySQL returns it with `dateStrings` and a UTC session (`YYYY-MM-DD HH:MM:SS`), as Go writes it. */
-export function fromSqlTime(text: string): string {
-  const m = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)(?:\.0+)?$/.exec(text);
-  if (m === null) throw new Error(`unexpected TIMESTAMP value ${JSON.stringify(text)}`);
-  // eslint-disable-next-line @typescript-eslint/restrict-template-expressions -- groups 1 and 2 are not optional in the pattern, so both are defined after a match
-  return `${m[1]}T${m[2]}Z`;
-}
-
 /** A time kept as milliseconds since the epoch, as the answers print it. */
 export const rfc3339OfMillis = (ms: number): string => toRfc3339(instantOfDate(new Date(ms)));
-
-/** The parameter text for a DATETIME(3) column that holds a time kept as milliseconds since the epoch. */
-export const toDatetime = (ms: number): string => toSqlTime(instantOfDate(new Date(ms)));
-
-/** DATETIME(3) as MySQL returns it with a UTC session and `dateStrings` (`YYYY-MM-DD HH:MM:SS.mmm`), as milliseconds since the epoch. */
-export const fromDatetime = (value: unknown): number => Date.parse(`${String(value).replace(" ", "T")}Z`);

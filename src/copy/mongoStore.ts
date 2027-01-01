@@ -1,5 +1,5 @@
 /**
- * @file The stored copy in MongoDB (meta#574): `CopyStore`, as `SqlCopyStore` was.
+ * @file The stored copy in MongoDB (meta#574): the `CopyStore` of the service.
  *
  * The services read the copy every few seconds and the cluster's transfer is limited, so a process keeps what it has read.
  * Every read asks for the state document's version; when it is the one held, the answer is served from memory, else only the

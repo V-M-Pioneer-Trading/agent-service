@@ -246,7 +246,7 @@ describe('percent-decoding', () => {
     });
   }
 
-  it('GET /contracts/{id}/deliveries decodes the id before it reaches MySQL', async () => {
+  it('GET /contracts/{id}/deliveries decodes the id before it reaches the store', async () => {
     const id = uid('DEC');
     const written = await call({
       method: 'POST',

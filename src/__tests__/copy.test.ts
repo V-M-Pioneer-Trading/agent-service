@@ -5,7 +5,7 @@ import { MemoryLedgerStore } from "../testSupport/memoryLedgerStore";
 import { MemoryCopyStore } from "../testSupport/memoryCopyStore";
 import { copyScenarios } from "../testSupport/copyScenarios";
 
-// The scenarios of the stored copy on the in-memory store; copy.integration.test.ts runs the same ones on a real MySQL.
+// The scenarios of the stored copy on the in-memory store; copyMongo.integration.test.ts runs the same ones on a real MongoDB.
 copyScenarios("memory", () => Promise.resolve({ store: new MemoryCopyStore(), stop: () => Promise.resolve() }));
 
 describe("the watch for a game reset", () => {

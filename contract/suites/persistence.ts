@@ -3,7 +3,7 @@
 //
 // The history is best effort: it is written after the gateway call has already
 // changed the game, so a failed write is logged and the caller still gets the
-// gateway's answer. The tests below make MySQL refuse a row (a value too long for
+// gateway's answer. The tests below make the store refuse a row (a value too long for
 // its column, a number too big for it) and watch the response stay whole and the
 // row stay missing.
 //
@@ -508,7 +508,7 @@ describe('an empty answer from the gateway', () => {
 });
 
 describe('the history is best effort', () => {
-  // Each of these makes MySQL refuse the insert. The caller must still get the
+  // Each of these makes the store refuse the insert. The caller must still get the
   // gateway's answer, whole, and the history must simply lack the row.
   async function refused(
     ship: string,

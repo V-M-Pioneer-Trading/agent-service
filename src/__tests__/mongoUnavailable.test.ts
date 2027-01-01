@@ -6,7 +6,6 @@ import { MongoHistoryStore } from "../db/mongoHistory";
 import { GatewayClient } from "../gateway/client";
 import { createTestApp, stubCentre } from "../testSupport/createTestApp";
 import { FakeGame } from "../testSupport/fakeGame";
-import { FakeSql } from "../testSupport/fakeSql";
 
 // The service without a store it can use (meta#573). Needs no container.
 const WRITER = { state: "active", identity: { sub: "u", kind: "operator", scopes: ["fleet:control"] } } as const;
@@ -47,7 +46,7 @@ describe.each([
   beforeAll(async () => {
     const url = await game.listen();
     game.script["POST /proxy/my/ships/S-1/sell"] = SALE;
-    history = new MongoHistoryStore(openMongo(config, () => undefined), new FakeSql(), (l) => logged.push(l));
+    history = new MongoHistoryStore(openMongo(config, () => undefined), (l) => logged.push(l));
     ({ app } = createTestApp({ history, gateway: new GatewayClient(`${url}/proxy`), errorLog: (l) => logged.push(l) }, stubCentre(WRITER)));
   });
   afterAll(async () => {
@@ -93,7 +92,7 @@ describe("history with an SRV lookup that never answers", () => {
     dns.promises.setServers([`127.0.0.1:${String(silent.address().port)}`]);
     const url = await game.listen();
     game.script["POST /proxy/my/ships/S-1/sell"] = SALE;
-    history = new MongoHistoryStore(openMongo({ srvHost: "cluster0.example.test", uri: "" }, () => undefined), new FakeSql(), (l) => logged.push(l));
+    history = new MongoHistoryStore(openMongo({ srvHost: "cluster0.example.test", uri: "" }, () => undefined), (l) => logged.push(l));
     ({ app } = createTestApp({ history, gateway: new GatewayClient(`${url}/proxy`), errorLog: (l) => logged.push(l) }, stubCentre(WRITER)));
   });
   afterAll(async () => {

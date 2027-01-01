@@ -1,35 +1,31 @@
 import type { Server } from "node:http";
+import type { MongoClient } from "mongodb";
 import request from "supertest";
 import { Copy } from "../copy";
-import { SqlCopyStore } from "../copy/store";
+import { MongoCopyStore } from "../copy/mongoStore";
 import { MemoryHistoryStore } from "../testSupport/memoryHistory";
-import { migrate } from "../db/migrate";
-import { MysqlSql } from "../db/sql";
+import { LedgerDatabase } from "../db/ledgerDatabase";
+import { openMongo } from "../db/mongo";
 import { GatewayClient } from "../gateway/client";
 import { MAX_WAITING_COPY_READS, MAX_WAITING_READS } from "../http/readQueue";
 import { Ledger } from "../ledger";
 import { Earnings } from "../ledger/earnings";
-import { SqlLedgerStore } from "../ledger/store";
+import { MongoLedgerStore } from "../ledger/mongoStore";
 import { Rank } from "../rank";
-import { SqlRankStore } from "../rank/store";
+import { MongoRankStore } from "../rank/mongoStore";
 import { createTestApp, stubCentre } from "../testSupport/createTestApp";
 import { agent, FakeGame, ship } from "../testSupport/fakeGame";
 
-// The writes beside public reads that are all busy, on a real MySQL (meta#533), when TEST_MYSQL_HOST is set (see
-// mysql.integration.test.ts), in a database of its own. Each read first holds a connection for a while.
-const host = process.env.TEST_MYSQL_HOST;
-const config = {
-  host: host ?? "",
-  port: process.env.TEST_MYSQL_PORT ?? "3306",
-  user: "root",
-  password: process.env.TEST_MYSQL_PASSWORD ?? "example",
-  database: `${process.env.TEST_MYSQL_DATABASE ?? "vnm-agent-db"}-limits`,
-};
+// The writes beside public reads that are all busy, on a real MongoDB (meta#533), when TEST_MONGODB_URI is set, in a
+// database of its own. Each public queue's running read holds one of the client's few connections for a while.
+const uri = process.env.TEST_MONGODB_URI;
+const DB = "agent-limits-test";
 const API = "/api/agent/v1";
 const HELD_SECONDS = 3;
 
-(host === undefined ? describe.skip : describe)("the trades beside full public reads on MySQL", () => {
-  let sql: MysqlSql;
+(uri === undefined ? describe.skip : describe)("the trades beside full public reads on MongoDB", () => {
+  let client: MongoClient;
+  let books: LedgerDatabase;
   let game: FakeGame;
   let server: Server;
   let slow = false;
@@ -39,7 +35,7 @@ const HELD_SECONDS = 3;
   const occupy = async (): Promise<void> => {
     if (!slow) return;
     holding++;
-    await sql.execute(`SELECT SLEEP(${String(HELD_SECONDS)})`);
+    await client.db(DB).collection("slow").findOne({ $where: `sleep(${String(HELD_SECONDS * 1000)}) || true` });
   };
   const slowed = <T extends object>(target: T, methods: readonly string[]): T =>
     new Proxy(target, {
@@ -56,16 +52,15 @@ const HELD_SECONDS = 3;
     });
 
   beforeAll(async () => {
-    const admin = new MysqlSql({ ...config, database: "mysql" });
-    try {
-      await admin.execute(`CREATE DATABASE IF NOT EXISTS \`${config.database}\``);
-    } finally {
-      await admin.close();
-    }
-    sql = new MysqlSql(config);
-    await migrate(sql, () => undefined);
+    const made = openMongo({ srvHost: "", uri: uri ?? "" }, () => undefined);
+    if (made === null) throw new Error("no client");
+    client = made;
+    await client.connect();
+    await client.db(DB).dropDatabase();
+    await client.db(DB).collection("slow").insertOne({});
+    books = new LedgerDatabase(client, () => undefined, DB);
 
-    const store = new SqlCopyStore(sql);
+    const store = new MongoCopyStore(books);
     await store.putAgent({ symbol: "MINE", doc: JSON.stringify(agent("MINE", 1000)), answeredAt: 0 });
     await store.put("ship", { key: "S-1", position: 0, doc: JSON.stringify(ship("S-1")), answeredAt: 0 });
 
@@ -74,7 +69,7 @@ const HELD_SECONDS = 3;
     game.script["POST /proxy/my/ships/S-1/sell"] = JSON.stringify({ data: { agent: agent("MINE", 1100), transaction: { shipSymbol: "S-1", waypointSymbol: "W", tradeSymbol: "IRON", type: "SELL", units: 1, pricePerUnit: 100, totalPrice: 100, timestamp: "2026-12-13T12:00:00Z" } } });
     const gateway = new GatewayClient(`${url}/proxy`);
     const copyStore = slowed(store, ["rows", "row", "lastReconciledAt", "differences"]);
-    const ledger = new SqlLedgerStore(sql);
+    const ledger = new MongoLedgerStore(books);
     const copy = new Copy({ store: copyStore, ledger: new Ledger(ledger, () => undefined), gateway, log: () => undefined });
     const history = new MemoryHistoryStore(async (call) => { if (call.op === "listTransactions") await occupy(); });
     const { app } = createTestApp(
@@ -83,7 +78,7 @@ const HELD_SECONDS = 3;
         copy,
         history,
         earnings: new Earnings({ store: ledger, agent: async () => { await occupy(); return null; } }),
-        rank: new Rank({ store: slowed(new SqlRankStore(sql), ["read"]), gateway, ourSymbol: () => Promise.resolve(null) }),
+        rank: new Rank({ store: slowed(new MongoRankStore(books), ["read"]), gateway, ourSymbol: () => Promise.resolve(null) }),
         errorLog: (line) => { throw new Error(line); },
       },
       stubCentre({ state: "active", identity: { sub: "u", kind: "operator", scopes: ["fleet:control"] } }),
@@ -100,7 +95,8 @@ const HELD_SECONDS = 3;
     await game.close();
     // The queries still sleeping end first.
     await new Promise((resolve) => setTimeout(resolve, (HELD_SECONDS + 1) * 1000));
-    await sql.close();
+    await books.stop();
+    await client.close();
   }, 60_000);
 
   const timed = async (): Promise<{ sale: number; apply: number }> => {
@@ -131,20 +127,20 @@ const HELD_SECONDS = 3;
     send("/transactions", MAX_WAITING_READS + 1, edge);
     send("/earnings", MAX_WAITING_READS + 1, edge);
     send("/rank", MAX_WAITING_READS + 1, { ...edge, Authorization: "Bearer t" });
-    // automation-service's own reads of the copy, at the same moment.
+    // One held connection per public queue. automation-service's own reads of the copy, then, are not held.
+    while (holding < 4) await new Promise((resolve) => setTimeout(resolve, 10));
+    slow = false;
     send("/copy/ships", 1, {});
     send("/copy/ships/S-1", 1, {});
     send("/copy/contracts", 3, {});
     send("/copy/ships", 1, {});
     const all = MAX_WAITING_COPY_READS + 1 + 3 * (MAX_WAITING_READS + 1) + 6;
-    // One connection per public queue and one per direct read.
-    while (arrived < before + all || holding < 10) await new Promise((resolve) => setTimeout(resolve, 10));
+    while (arrived < before + all) await new Promise((resolve) => setTimeout(resolve, 10));
 
     const loaded = await timed();
     process.stdout.write(`meta#533 ms without ${JSON.stringify(without)} with ${JSON.stringify(loaded)}\n`);
     // Waiting for a read would cost most of HELD_SECONDS.
     expect(loaded.sale).toBeLessThan(without.sale + 1000);
     expect(loaded.apply).toBeLessThan(without.apply + 1000);
-    slow = false;
   }, 60_000);
 });

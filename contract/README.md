@@ -28,15 +28,14 @@ It is step 3 of the Go to TypeScript migration (the epic, meta#103).
 
 ## Running it
 
-In CI: the `contract` job of `.github/workflows/container.yml` builds the image, starts `mysql:9` as a
-service container and `mongo:8.0` as a one-node replica set (the history, meta#573), and runs the suite on every
-pull request and push to `main`.
+In CI: the `contract` job of `.github/workflows/container.yml` builds the image, starts `mongo:8.0` as a one-node replica
+set, and runs the suite on every pull request and push to `main`.
 
-Locally, with Docker and a MySQL and a MongoDB the container can reach:
+Locally, with Docker and a MongoDB the container can reach:
 
 ```sh
 docker build -t agent-service:contract ..            # from this directory
-docker compose -f ../docker-compose.yml up -d mysql mongo  # root / example / vnm-agent-db
+docker compose -f ../docker-compose.yml up -d mongo
 npm ci
 CONTRACT_IMAGE=agent-service:contract npm test       # node --test --test-timeout=60000 contract.test.ts
 ```
@@ -50,18 +49,14 @@ properties, no namespaces, `import type` for types.
 | `CONTRACT_IMAGE` | (required, unless `CONTRACT_COMMAND`) | Image to run. It must listen on `PORT` and read the environment below. |
 | `CONTRACT_COMMAND` | | Run this shell command instead of docker, for a fast loop while porting. Same environment; the stubs are addressed as `127.0.0.1`. |
 | `CONTRACT_CONTAINER_PORT` | `80` | The port the image listens on (passed to it as `PORT`). |
-| `CONTRACT_MYSQL_HOST` | `host.docker.internal` (`127.0.0.1` with `CONTRACT_COMMAND`) | |
-| `CONTRACT_MYSQL_PORT` / `_USER` / `_PASSWORD` / `_DATABASE` | `3306` / `root` / `example` / `vnm-agent-db` | |
-| `CONTRACT_MONGODB_URI` | `mongodb://<the MySQL host>:27017/?directConnection=true` | |
+| `CONTRACT_MONGODB_URI` | `mongodb://host.docker.internal:27017/?directConnection=true` (`127.0.0.1` with `CONTRACT_COMMAND`) | |
 | `CONTRACT_STUB_HOST` | `host.docker.internal` (`127.0.0.1` with `CONTRACT_COMMAND`) | How the service reaches the stubs. |
 
 The service is started with `ST_GATEWAY_URL`, `AUTH_INTROSPECTION_URL`,
 `AUTH_INTROSPECTION_SECRET`, `CORS_ALLOWED_ORIGIN` (`https://contract.example.test`),
-`MYSQL_*`, `MONGODB_URI` and `PORT`, with `--add-host=host.docker.internal:host-gateway` and its
+`MONGODB_URI` and `PORT`, with `--add-host=host.docker.internal:host-gateway` and its
 port published on 127.0.0.1. The container is removed at the end of the run, also
 after a failure or an interrupt. The service's log is written to `.out/service.log`.
-
-**Use a fresh database for a port.** The service creates its tables with `CREATE TABLE IF NOT EXISTS` and widens or indexes them only if they differ, so pointing a port at a database the Go service has already used makes it inherit Go's schema and hides any difference in its own migrations. Give each implementation an empty database (or a per-run `CONTRACT_MYSQL_DATABASE`); CI gets a new one with every `mysql:9` service container.
 
 The whole run takes well under a minute plus the image build. The database does not
 have to be empty and is never cleaned: every test uses symbols nobody else uses, and
@@ -130,7 +125,7 @@ request body validation; start-up configuration.
 
 Not covered, on purpose: the gateway's 30 s timeout (a stuck gateway is a 504 after
 half a minute, which would triple the run time), the swagger UI's HTML and
-the spec's content, the service's behaviour when MySQL is down, and
+the spec's content, the service's behaviour when the store is down, and
 `contracts` persistence, which no endpoint can read back (accept/fulfill are only
 tested to stay 200 whether or not the row is written).
 
@@ -315,11 +310,11 @@ likely to differ.
 32. **Where each stored value comes from**: cargo trades use the ship symbol from the
     *path* (decoded) and everything else from the gateway's answer, not the request;
     a ship purchase uses the new ship's symbol from the answer. `occurredAt` is the
-    gateway's timestamp, or *now* when it is missing or the zero time. MySQL keeps whole
-    seconds and **rounds** (`.4` down, `.6` up); money is `BIGINT` (beyond 2^53 survives),
+    gateway's timestamp, or *now* when it is missing or the zero time. The store keeps whole
+    seconds and **rounds** (`.4` down, `.6` up); money is int64 (beyond 2^53 survives),
     quantities are `INT`.
-33. **Collation.** `shipSymbol` and the contract id are compared by MySQL under its
-    default collation, so case and accents are ignored (`cafe` finds `Café`), and the
+33. **Collation.** `shipSymbol` and the contract id are compared without
+    regard to case and accents (`cafe` finds `Café`), and the
     stored spelling is returned. Do not filter in application code.
 34. **Rows are returned newest first** by `occurred_at` (second resolution: ties are
     in no defined order), deliveries oldest first. Lists are `[]`, never `null`. A

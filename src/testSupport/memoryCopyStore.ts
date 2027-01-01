@@ -1,5 +1,5 @@
 /**
- * @file The copy's store in memory, for tests: the same contract as `SqlCopyStore` (copy/store.ts), so one scenario runs on
+ * @file The copy's store in memory, for tests: the same contract as `MongoCopyStore` (copy/mongoStore.ts), so one scenario runs on
  * both. A transaction works on a copy of the state and replaces the state when it resolves.
  */
 

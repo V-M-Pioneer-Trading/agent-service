@@ -19,7 +19,6 @@ import { Earnings } from "./ledger/earnings";
 import { MongoLedgerStore } from "./ledger/mongoStore";
 import { Rank } from "./rank";
 import { MongoRankStore } from "./rank/mongoStore";
-import { setUpDatabase } from "./db/setup";
 import { CallerGone, GatewayClient } from "./gateway/client";
 import { MAX_WAITING_COPY_READS, ReadQueue } from "./http/readQueue";
 import { UnreadableAnswer, UpstreamError, writeUpstreamError } from "./gateway/errors";
@@ -228,32 +227,21 @@ export function createApp(deps: AppDeps) {
 }
 
 /** Startup. Every refusal exits 1 before a port is bound, like log.Fatal in Go. */
-export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export function main(env: NodeJS.ProcessEnv = process.env): void {
   let config: Config;
   try {
-    // Introspection first, before the database wait: it is instant, and a missing AUTH_INTROSPECTION_*
-    // must crash the container within the bootstrap script's liveness window rather than after a slow MySQL ping loop.
+    // A missing AUTH_INTROSPECTION_* must crash the container within the bootstrap script's liveness window.
     config = loadConfig(env);
   } catch (err) {
     console.error(err instanceof ConfigError ? err.message : err);
     process.exit(1);
   }
 
-  // Open the pool, wait for MySQL (15 pings, 2 s apart), migrate. All of it before any port is bound.
-  let sql: Awaited<ReturnType<typeof setUpDatabase>>;
-  try {
-    sql = await setUpDatabase(config.mysql);
-  } catch (err) {
-    // One line, like log.Fatal: the pool's error says what it could not reach or run.
-    console.error(err instanceof Error ? err.message : err);
-    process.exit(1);
-  }
-
   // Never waited for: the service serves everything else while MongoDB is unset or unreachable (meta#573).
   const log = (line: string) => { console.log(line); };
   const mongo = openMongo(config.mongo, log);
-  const history = new MongoHistoryStore(mongo, sql, log);
-  const books = new LedgerDatabase(mongo, sql, log);
+  const history = new MongoHistoryStore(mongo, log);
+  const books = new LedgerDatabase(mongo, log);
 
   let app: ReturnType<typeof createApp>;
   let rank: Rank;
@@ -302,7 +290,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
     stopUniverseWatch();
     server.close(() => {
       // The ledger first: the history closes the client both use.
-      void books.stop().then(() => Promise.allSettled([history.stop(), sql.close()])).then(() => process.exit(0));
+      void books.stop().then(() => Promise.allSettled([history.stop()])).then(() => process.exit(0));
     });
     server.closeIdleConnections();
     setTimeout(() => process.exit(1), 10_000).unref();
@@ -310,9 +298,4 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => { shutdown(signal); });
 }
 
-if (require.main === module) {
-  main().catch((err: unknown) => {
-    console.error(err);
-    process.exit(1);
-  });
-}
+if (require.main === module) main();

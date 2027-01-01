@@ -21,7 +21,7 @@
 //     how many cases the list covers, how many pass, how many the suite itself
 //     skips. The list can only change together with that file.
 //
-// Environment: CONTRACT_MYSQL_* as the suite's README says. CONTRACT_COMMAND is
+// Environment: CONTRACT_MONGODB_URI as the suite's README says. CONTRACT_COMMAND is
 // set here (a local process) when neither it nor CONTRACT_IMAGE is.
 const { spawnSync } = require("child_process");
 const fs = require("fs");

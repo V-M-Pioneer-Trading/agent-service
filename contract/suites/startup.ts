@@ -1,7 +1,7 @@
 // Configuration: what the service refuses to start with, and the two settings
 // that have defaults or are normalised (CORS_ALLOWED_ORIGIN, ST_GATEWAY_URL).
 //
-// These start further instances, each against the same MySQL and stubs as the
+// These start further instances, each against the same MongoDB and stubs as the
 // main one. The refusals are checked by exit code only: the log line that
 // explains them is the operator's, not the API's.
 

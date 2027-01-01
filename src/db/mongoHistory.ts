@@ -1,19 +1,15 @@
 /**
- * @file The history in MongoDB (meta#573), database `agent`. Ids: a row copied from MySQL keeps its number, a new one gets
- * an ObjectId, which sorts after every number, so rows of one second stay in the order they were recorded.
+ * @file The history in MongoDB (meta#573), database `agent`. Ids: a row that was carried over from MySQL keeps its number, a
+ * new one gets an ObjectId, which sorts after every number, so rows of one second stay in the order they were recorded.
  *
- * Nothing here runs before the server listens. The indexes are made on first use, and the history is copied from MySQL
- * once (historyCopy.ts): until that has succeeded a history read fails, because a partial list would read as a lost one.
- * Writes do not wait for it.
+ * Nothing here runs before the server listens. The indexes are made on first use.
  *
  * No call waits longer than DEADLINE_MS. A write past it counts as failed but goes on, and its real outcome is logged:
  * it may land, once (the driver's retry carries the same transaction number, and nothing here sends a row again).
  */
 
 import type { Collection, Db, Filter, MongoClient } from "mongodb";
-import type { Sql } from "./sql";
 import { contractRow, deliveryRow, transactionRow } from "./columns";
-import { copyHistory } from "./historyCopy";
 import {
   deliveryOf,
   HistoryUnavailable,
@@ -33,7 +29,7 @@ import {
 } from "./history";
 import { COLLATION, CONTRACTS, DATABASE, DEADLINE_MS, DELIVERIES, TRANSACTIONS } from "./mongo";
 
-export const COPY_RETRY_MS = 30_000;
+export const RETRY_MS = 30_000;
 /** How many reads and writes of a process log their time: enough to report the latency, not a line per trade for ever. */
 export const TIMED_OPERATIONS = 5;
 
@@ -58,7 +54,6 @@ function once<T>(fn: () => Promise<T>): () => Promise<T> {
 
 export class MongoHistoryStore implements HistoryStore {
   private readonly indexed: () => Promise<Db>;
-  private readonly copied: () => Promise<void>;
   private readonly timed = { read: 0, write: 0 };
   private retry: NodeJS.Timeout | undefined;
   private stopped = false;
@@ -66,7 +61,6 @@ export class MongoHistoryStore implements HistoryStore {
   /** `client` is null when no setting is usable: every call then fails at once. */
   constructor(
     private readonly client: MongoClient | null,
-    sql: Sql,
     private readonly log: (line: string) => void = console.log,
     database: string = DATABASE,
   ) {
@@ -79,19 +73,16 @@ export class MongoHistoryStore implements HistoryStore {
       await createIndexes(db);
       return db;
     });
-    this.copied = once(async () => {
-      await copyHistory(sql, await this.indexed(), log);
-    });
   }
 
-  /** Copies MySQL's history now, and again every `retryMs` until it has succeeded. A streak of failures is logged once. */
-  start(retryMs: number = COPY_RETRY_MS): void {
+  /** Connects and makes the indexes now, and again every `retryMs` until that has succeeded. A streak of failures is logged once. */
+  start(retryMs: number = RETRY_MS): void {
     if (this.client === null) return;
     let failing = false;
     const attempt = (): void => {
-      this.copied().then(
+      this.indexed().then(
         () => {
-          if (failing) this.log("history: the store is reachable and the history is copied");
+          if (failing) this.log("history: the store is reachable");
         },
         (err: unknown) => {
           if (this.stopped) return;
@@ -115,7 +106,6 @@ export class MongoHistoryStore implements HistoryStore {
     const { id, factionSymbol, type, ...latest } = contractRow(c);
     await this.run(
       "write",
-      false,
       async (db) => {
         await db.collection<ContractRow>(CONTRACTS).updateOne({ id }, { $set: latest, $setOnInsert: { factionSymbol, type } }, { upsert: true, collation: COLLATION });
       },
@@ -127,7 +117,6 @@ export class MongoHistoryStore implements HistoryStore {
     const row = deliveryRow(d);
     await this.run(
       "write",
-      false,
       async (db) => {
         await db.collection<DeliveryRow>(DELIVERIES).insertOne({ ...row });
       },
@@ -136,7 +125,7 @@ export class MongoHistoryStore implements HistoryStore {
   }
 
   async deliveriesForContract(contractId: string | Buffer): Promise<Delivery[]> {
-    return await this.run("read", true, async (db) => {
+    return await this.run("read", async (db) => {
       // Bytes that are not UTF-8 are no stored id.
       if (typeof contractId !== "string") return [];
       const rows: Collection<DeliveryRow> = db.collection(DELIVERIES);
@@ -148,7 +137,6 @@ export class MongoHistoryStore implements HistoryStore {
     const row = transactionRow(t);
     await this.run(
       "write",
-      false,
       async (db) => {
         await db.collection<TransactionRow>(TRANSACTIONS).insertOne({ ...row });
       },
@@ -157,7 +145,7 @@ export class MongoHistoryStore implements HistoryStore {
   }
 
   async listTransactions(q: TransactionQuery): Promise<Transaction[]> {
-    return await this.run("read", true, async (db) => {
+    return await this.run("read", async (db) => {
       if (q.shipSymbol.length > 0 && typeof q.shipSymbol !== "string") return [];
       const filter: Filter<TransactionRow> = {
         ...(q.shipSymbol.length === 0 ? {} : { shipSymbol: q.shipSymbol }),
@@ -170,10 +158,9 @@ export class MongoHistoryStore implements HistoryStore {
   }
 
   /** `written` is what a write's late outcome is logged with. */
-  private async run<T>(kind: "read" | "write", needsCopy: boolean, fn: (db: Db) => Promise<T>, written?: object): Promise<T> {
+  private async run<T>(kind: "read" | "write", fn: (db: Db) => Promise<T>, written?: object): Promise<T> {
     const started = Date.now();
     const work = (async () => {
-      if (needsCopy) await this.copied();
       return await fn(await this.indexed());
     })();
     let timer: NodeJS.Timeout | undefined;

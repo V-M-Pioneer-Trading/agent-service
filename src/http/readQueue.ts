@@ -34,7 +34,7 @@ export class ReadQueue {
     this.busy = `too many ${what} reads are waiting: try again`;
   }
 
-  /** `gone` says whether the caller has left: such a read is dropped when its turn comes, before `fn` asks MySQL anything. */
+  /** `gone` says whether the caller has left: such a read is dropped when its turn comes, before `fn` asks the store anything. */
   run<T>(gone: Gone, fn: () => Promise<T>): Promise<T> {
     return this.counted(() =>
       this.queue.run(async () => {

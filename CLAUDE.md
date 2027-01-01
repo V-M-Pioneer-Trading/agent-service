@@ -3,7 +3,7 @@
 Contributor and agent notes for agent-service. The README explains what the service is and
 why; this file is what you need to change it safely.
 
-The service is TypeScript (Node 24, Express 4, tsoa, mysql2). It replaced a Go implementation
+The service is TypeScript (Node 24, Express 4, tsoa, MongoDB). It replaced a Go implementation
 at the cutover (agent-service#38, meta#103, auth-design.md decision 23), and its behaviour is
 pinned to that implementation's by the black-box suite in `contract/`. Many comments say
 "like Go"; read them as "as the contract suite pins it", and never edit `contract/` to make
@@ -16,13 +16,13 @@ code pass.
 | Install | `npm ci --ignore-scripts` (never plain `npm ci`, never `npm install` in CI) |
 | Typecheck / build / test | `npm run typecheck` / `npm run build` / `npm test` |
 | Lint | `npm run lint` (`eslint . --max-warnings 0`, the shared `@v-m-pioneer-trading/eslint-config`, meta#105; a step of the `test` job after the typecheck). No baseline: fix the code, or add an `eslint-disable-next-line <rule> -- <why>` that says why (a disable with no reason, or one that disables nothing, is itself an error). `contract/` and `src/generated/` are not linted. A script that uses `require()` is named `.cjs` (with a `.d.cts` for the tests that import it), not disabled |
-| Integration tests | `TEST_MYSQL_HOST=127.0.0.1 TEST_MONGODB_URI='mongodb://127.0.0.1:27017/?directConnection=true' npm test` (CI does; `docker compose up -d mysql mongo` locally; the MongoDB tests drop database `agent`) |
+| Integration tests | `TEST_MONGODB_URI='mongodb://127.0.0.1:27017/?directConnection=true' npm test` (CI does; `docker compose up -d mongo` locally; the tests drop database `agent`) |
 | Regenerate the OpenAPI spec | `npm run openapi` (CI fails on drift in `openapi.json`) |
 | Dependency allowlist | `npm run check:deps`; a new direct dependency needs a line in `allowed-dependencies.txt` |
-| Contract suite against this build | `npm run build`, then `node scripts/run-contract.cjs` (runs `contract/` unchanged with `CONTRACT_COMMAND`; set `CONTRACT_IMAGE` to use an image). Needs a MySQL and a MongoDB: `CONTRACT_MYSQL_*` and `CONTRACT_MONGODB_URI` as in `contract/README.md`, and a fresh database |
+| Contract suite against this build | `npm run build`, then `node scripts/run-contract.cjs` (runs `contract/` unchanged with `CONTRACT_COMMAND`; set `CONTRACT_IMAGE` to use an image). Needs a MongoDB replica set: `CONTRACT_MONGODB_URI` as in `contract/README.md` |
 | Production probe | `node scripts/cutover-probe.mjs --dry-run` lists the checks; a real run needs `OPERATOR_TOKEN` (see the script header). Prints status codes and member names only, never a token. `cutoverProbe.test.ts` runs it against a stub |
 | Run locally | `PORT=8080 AUTH_INTROSPECTION_URL=http://localhost:8082/auth/v1/introspect AUTH_INTROSPECTION_SECRET=local-dev-introspection-secret npm start` (after `npm run build`) |
-| Start the stores only | `docker compose up -d mysql mongo` |
+| Start the store only | `docker compose up -d mongo` |
 
 CI is `.github/workflows/container.yml`. Required checks on `main` (enforce_admins on):
 `test`, `image`, `contract`. A job must keep exactly those names. The deploy job (`docker`)
@@ -81,12 +81,11 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   accept, fulfil, purchase ship and trade routes call it in process after the history write, never failing the action; a
   construction supply is the one row whose path is not under `/my/` and whose ship comes from the request body) and corrected by
   `reconcile` (single flight; walk at `limit=20` with no page cap, ended by dedupe, a page with nothing new and the total; one transaction, on
-  one in-process mutex shared with `apply`). Rows are `doc` text written by `stringifyJson` and read through the decoder, never as the
+  one in-process mutex shared with `apply`). Rows are `doc` strings written by `stringifyJson` and read through the decoder, never as the
   store's own objects. **The only reconcile this service starts by itself replaces the copy after a game reset** (meta#415, below); the
   other triggers live in automation-service. The one other game read the service makes by itself is the rank's walk (meta#525, `rank/`). The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); no route is `session` since meta#306 retired the live reads (the tier stays in `declaring`). Differences follow spec gate item 5 (`copy/reconcile.ts`
-  `shipFields`, `contractFields`); time-moved values are worked out at read (`copy/read.ts` `shipAt`). The copy is in MongoDB (`copy/mongoStore.ts`, meta#574; `SqlCopyStore` is unused and goes
-  with MySQL): a version in the state document lets a process serve what it holds after asking, so **every write of the copy
-  goes through `transaction`**, which bumps it; a row written without it is never seen. Rollback: see README.
+  `shipFields`, `contractFields`); time-moved values are worked out at read (`copy/read.ts` `shipAt`). The copy is in MongoDB (`copy/mongoStore.ts`, meta#574): a version in the state document lets a process serve what it holds after asking, so **every write of the copy
+  goes through `transaction`**, which bumps it; a row written without it is never seen.
 * **A game reset and the copy** (meta#415, `copy/universe.ts`, the one place that decides it). The state's reset date is the
   universe the copy belongs to; a later date from `authStatus.ts` empties the copy and `last_reconciled_at` in one transaction on the
   copy's mutex. No flag: a date without an agent is a replacement still to be done, so it outlives a failed walk and a restart,
@@ -107,7 +106,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   `accounted_credits` is opening plus the sum of the entries, set in the entry's transaction. The work label (`http/label.ts`, headers `X-Work-Kind`, `X-Work-Cycle`,
   `X-Work-Contract`, and the route of the work in `X-Work-From`, `X-Work-To`, `X-Work-Good` (meta#492, each optional on its own,
   only with kind and cycle)) is read by the handlers before the hand-control gate and the game call, and never goes to st-gateway.
-  The route is stored on the entry (`route_from`, `route_to`, `route_good`), added by `ADDED_COLUMNS`, nullable.
+  The route is stored on the entry, each part nullable.
 * **The ledger against the game** (meta#474). A reconcile asks `authStatus.ts` for the universe's reset date after its walk and
   before the mutex, then, after `settle` and under the same mutex hold, calls `Ledger.compare` with the agent it read. It works
   on the ledger of the read's agent symbol and headquarters that has not ended, never on the newest one. A date later than a
@@ -136,7 +135,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   `(kind, from, to, good)`, exact text. A cycle is never split: `routeOfCycle` picks one route from all its entries and its
   report (names `to` before none, then most income, then named last) and never looks at the kind. The rest is `not-named` (per
   kind), `by-hand`, `unattributed`. Rows and total come from one pass over one list, so they add up. Here the rows go to Node
-  and are folded there, not summed in SQL (one statement was six times slower on a week, and the rule stays in one place).
+  and are folded there, not summed in the store (one SQL statement was six times slower on a week, and the rule stays in one place).
   A week's ledger is some hundred milliseconds of work on the event loop the ship actions use (meta#524), so its rows are
   mapped, folded and written to text in steps (`ledger/steps.ts`, `STEP_ITEMS` to a turn), and there is one answer per window:
   callers share the read that waits or runs, and its bytes are served again for `ROUTES_KEPT_MS` (5 s; `end` says when it was
@@ -181,29 +180,19 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   (`app.set("query parser", false)`) so tsoa's `@Query()` parameters, which only document the route in
   OpenAPI, see nothing and validate nothing; the same goes for the optional `@Body()` parameters.
   `writes.test.ts` pins that tsoa never answers first. Validation comes after auth and before any gateway call.
-* **MySQL** is `mysql2` with raw SQL and no ORM; `db/sql.ts` is the only module that imports it and the only
-  door (`Sql`), which unit tests replace with `testSupport/fakeSql.ts`. Statements run prepared. The session
-  is UTC (`SET time_zone='+00:00'` on each new connection) and times are sent as UTC text, microseconds
-  truncated (`db/time.ts`); MySQL rounds a TIMESTAMP(0) and refuses what is outside 1970..2038 itself.
-  BIGINT comes back as a string (`supportBigNumbers` + `bigNumberStrings`) and goes in as decimal text, so
-  nothing passes through a double; a `LIMIT` is sent as text for the same reason. Pool: 16 connections, 16
-  idle, none older than 3 minutes (checked at checkout), 15 pings 2 s apart at startup, all before any port is
-  bound. `db/migrate.ts` is the schema, shared unchanged with the earlier implementation (a rollback to it
-  must keep working).
 * **The history is in MongoDB** (meta#573, database `agent`): `db/history.ts` is the interface and the answers' shapes,
   `db/columns.ts` what MySQL's columns refused and rounded, `db/mongoHistory.ts` the store, `db/mongo.ts` the settings
   (SRV host with AWS IAM, else a URI; constants for the timeouts and the pool of 5). Nothing connects before `listen`.
   `client.connect()` is called before first use on purpose: after a failed first connect the driver never reconnects by
-  itself. Reads wait for the one-off copy (`db/historyCopy.ts`, marker in `migrations`). No request waits longer than `DEADLINE_MS` (3 s, `db/mongo.ts`): a write past it counts as failed, goes on, and logs
+  itself. No request waits longer than `DEADLINE_MS` (3 s, `db/mongo.ts`): a write past it counts as failed, goes on, and logs
   its outcome with the row. Driver errors become
   `HistoryUnavailable`, whose message goes to the caller and whose cause (it can name the host) goes only to the log.
   Unit tests use `testSupport/memoryHistory.ts`.
 * **The ledger and the rank are in MongoDB** (meta#574): `ledger/mongoStore.ts`, `rank/mongoStore.ts`, collections and
-  indexes in `db/ledgerCollections.ts`, and `db/ledgerDatabase.ts` as their one door: until the one-off copy
-  (`db/ledgerCopy.ts`) is done a read fails and a write waits, writes take turns, a write past `DEADLINE_MS` goes on and logs
+  indexes in `db/ledgerCollections.ts`, and `db/ledgerDatabase.ts` as their one door: until the indexes are made a read fails and a write waits, writes take turns, a write past `DEADLINE_MS` goes on and logs
   its outcome. `transaction` is for writes (it stands in the writers' line), `snapshot` for reads. A transaction's function
-  may run again. Entry and ledger ids are numbers from `counters`, taken in the same transaction, and go on from MySQL's
-  highest. `SqlLedgerStore` and `SqlRankStore` are no longer used by the service; they go with MySQL.
+  may run again. Entry, ledger and difference ids are numbers from `counters`, taken in the same transaction; they went on
+  from MySQL's highest at the move.
   **What a read moves is limited** (the cluster caps its transfer): the client compresses (zlib), sums are aggregations, and
   `routeEntries`/`routeCycles` answer from an in-process mirror of the current ledger that asks for `_id` after the last one
   seen. That is sound only because entries and cycles are never changed or deleted and take their numbers inside the
@@ -216,8 +205,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   slow is closed without a 408. `100 Continue` is sent by `http/body.ts` when a handler starts reading. The
   five Swagger assets are read into memory at startup and answered from there (a file stream per response
   blows memory up when a caller pipelines requests and never reads). `connections.test.ts` pins both on real
-  sockets; `mysql.integration.test.ts` runs against a real MySQL with the server's global time zone moved to
-  +05:00, so a session not pinned to UTC fails in behaviour. Node's heap still grows under pipelining
+  sockets. Node's heap still grows under pipelining
   clients: the memory cap is the host's (`--memory` in infrastructure's bootstrap document).
 * **History is best effort** (`persistence.ts`, invariant 5): a failed write is logged and the answer still
   goes out. Cargo trades take the ship from the path, a ship purchase from the answer, `occurredAt` from the
@@ -229,8 +217,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   `swagger-ui-init.js`. Only our page, `swagger-ui-init.js` and the files in `ASSETS` are served;
   swagger-ui-dist's own `index.html` and `swagger-initializer.js` (the Petstore demo) are `404`.
 * **Known deviations** from the old implementation: ship component `condition`/`integrity` are float64 (#62);
-  `deliveredAt` has millisecond precision; MySQL's error text
-  in a 500 body or log line is mysql2's (a history failure says `the history store is unavailable`); forwarded JSON is not HTML-escaped; three or more repeats of one list
+  `deliveredAt` has millisecond precision; a history failure says `the history store is unavailable`; forwarded JSON is not HTML-escaped; three or more repeats of one list
   key with a shorter middle one decode differently (stale-slice quirk, not reproduced).
 
 ## Module map
@@ -243,13 +230,13 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/controllers/*.controller.ts` | The routes, tsoa-annotated; they shape requests and responses | `gateway`, `db`, `persistence`, `copy`, `ledger` |
 | `src/controllers/support.ts`, `models.ts` | Answer writers, path-symbol helpers; the spec's view of the shapes | `http`, `gateway` |
 | `src/handControl.ts` | The autopilot gate: `requireHandControl(req, ship)`, `createFetchVerdict`, the 409/503 refusal (answered as JSON by the app error handler). Called by every route that acts on one ship, after body validation and before the gateway | `clerk-client` (`kindOf`), `http/muxCompat` |
-| `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the `CopyStore` interface and the old `copy_*` tables), `mongoStore.ts` (MongoDB), `mutex.ts` | `gateway`, `db`, `ledger`, `authStatus` |
-| `src/ledger/` | The money ledger (meta#474): `index.ts` (`Ledger`), `settle.ts` (a read of the game against the movements), `store.ts` (the `LedgerStore` interface and the old MySQL tables), `mongoStore.ts` (MongoDB), `earnings.ts` (`Earnings`, the public reads, the cycle report), `routes.ts` (the per-route fold, meta#492) | `db`, `copy/mutex` |
+| `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the `CopyStore` interface), `mongoStore.ts` (MongoDB), `mutex.ts` | `gateway`, `db`, `ledger`, `authStatus` |
+| `src/ledger/` | The money ledger (meta#474): `index.ts` (`Ledger`), `settle.ts` (a read of the game against the movements), `store.ts` (the `LedgerStore` interface), `mongoStore.ts` (MongoDB), `earnings.ts` (`Earnings`, the public reads, the cycle report), `routes.ts` (the per-route fold, meta#492) | `db`, `copy/mutex` |
 | `src/http/readQueue.ts` | `ReadQueue`: the limit of a public read of our own database, one at a time, `MAX_WAITING_READS` (copy: `MAX_WAITING_COPY_READS`) waiting, else 503 | `copy/mutex` |
-| `src/rank/` | Our rank by credits (meta#525): `index.ts` (`Rank`: hourly walk of `GET /agents`, background lane, only while st-gateway's queues are empty), `store.ts` (the `RankStore` interface and the old `rank_state` row), `mongoStore.ts` (MongoDB). `GET /rank` is stored data only | `gateway`, `db` |
+| `src/rank/` | Our rank by credits (meta#525): `index.ts` (`Rank`: hourly walk of `GET /agents`, background lane, only while st-gateway's queues are empty), `store.ts` (the `RankStore` interface), `mongoStore.ts` (MongoDB). `GET /rank` is stored data only | `gateway`, `db` |
 | `src/authStatus.ts` | The universe's reset date from auth-service's public status (2 s, no retry, unknown on any failure); the URL is `AUTH_INTROSPECTION_URL` with `/status` for `/introspect` | stdlib |
 | `src/gateway/` | The only outbound HTTP to st-gateway: `client.ts`, `decode.ts`, `schema.ts`, `json.ts`, `location.ts`, `errors.ts` | stdlib |
-| `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `time.ts`; the ledger and rank: `ledgerDatabase.ts`, `ledgerCollections.ts`, `ledgerCopy.ts`; the stored copy: `copyCollections.ts`, `differenceCopy.ts`; the history: `history.ts`, `columns.ts`, `mongo.ts`, `mongoHistory.ts`, `historyCopy.ts` | `mysql2`, `mongodb` |
+| `src/db/` | Ledger, rank and copy: `ledgerDatabase.ts`, `ledgerCollections.ts`, `copyCollections.ts`; the history: `history.ts`, `columns.ts`, `mongo.ts`, `mongoHistory.ts`; `time.ts` | `mongodb` |
 | `src/persistence.ts` | Best-effort history writes after the game confirms | `db` |
 | `src/http/` | muxCompat, body, query, json, cors | stdlib |
 | `src/swagger.ts` | Swagger UI over `openapi.json` | `swagger-ui-express` |
@@ -263,7 +250,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   joined only in controllers, `persistence.ts` and `copy/`.
 * Only `gateway/client.ts`, `handControl.ts`, `authStatus.ts` and clerk-client make outbound HTTP calls. `authStatus.ts` is one public read, carrying no credential, made by each reconcile and, only for a loaded copy, at start and every 60 s (`Copy.watchUniverse`, meta#415; the contract suite loads no copy and fails on any other call to auth-service). `handControl.ts` is the autopilot gate (meta#191): one loopback GET to automation-service per operator hand trade, never carrying the caller's Authorization; it is the one read about a caller's action, so do not copy it. A new upstream call to st-gateway is a method on
   `GatewayClient`, not a `fetch` in a handler.
-* Only `db` writes SQL. Handlers call named functions, never build queries.
+* Only `db` and the `mongoStore.ts` files query the store. Handlers call named functions, never build queries.
 * Nothing in this module parses, decodes or logs a token, or logs the introspection secret. No JWT library is
   a dependency, in code or in tests.
 * Direct dependencies are exactly `allowed-dependencies.txt`, installed with `--ignore-scripts`.
@@ -286,8 +273,7 @@ Stated so a violation is recognisable in review:
 5. **History writes never fail a request.** The upstream call has already changed game state that cannot be
    rolled back. `persistence.ts` logs and returns.
 6. **List endpoints return `[]`, never `null`.**
-7. **The migration is idempotent and runs on every boot.** Any statement added must be `IF NOT EXISTS` or
-   guarded by an `information_schema` check. It must stay readable by the previous implementation.
+7. **Making the indexes is idempotent and runs on every boot.** Nothing waits for MongoDB before the port is bound.
 8. **Every path segment sent upstream is escaped (`pathEscape`).** An unescaped `../` steers the gateway at a
    different proxy path.
 9. **Configuration errors fail before any port is bound**, with a message naming the variable and never the secret.
@@ -301,7 +287,7 @@ Stated so a violation is recognisable in review:
 13. **One question to auth-service per request to verify the caller, and no other verification path.** 1 s timeout, no retry, no
     cache. (A reconcile also reads the public reset date, `authStatus.ts`, which verifies nothing.) Every failure is the one `503`. A bad token is a `401` on every method, never a visitor. `kind` is the
     centre's answer, never derived from `sub`. Scopes match by exact membership only.
-14. **A ledger entry is never changed or deleted, and a ledger write never fails a request.** The ledger tables are never
+14. **A ledger entry is never changed or deleted, and a ledger write never fails a request.** The ledger collections are never
     truncated, not after a rollback either. Every answer of an action that moves credits reaches `Ledger.record`.
 
 * **The public reads are limited** (meta#475, meta#517, meta#533): each queue (`copy`, `history`, `earnings`, `rank`) runs one
@@ -314,13 +300,8 @@ Stated so a violation is recognisable in review:
 
 **Startup, in order.** Read and validate the introspection config first (instant; a missing
 `AUTH_INTROSPECTION_*` must crash the container inside the bootstrap script's ~30 s liveness window rather than
-after a slow MySQL ping loop), then the database (pool, ping with retry, migrate), the gateway address (read
-once), the route policy, and only then bind `PORT` (default 80). MongoDB is never waited for: the history copy and the
-ledger copy start beside `listen` and retry.
-
-**Migration order:** create tables, widen columns (`WIDENED_COLUMNS`), add columns (`ADDED_COLUMNS`), create indexes
-(`INDEXES`). Widening precedes indexing so an index is never built on a column about to be rebuilt; an added column exists
-before an index on it.
+later), then the gateway address (read once), the route policy, and only then bind `PORT` (default 80). MongoDB is never
+waited for: the stores connect beside `listen` and retry.
 
 **A write request:** ask auth-service (once), check scope, read and validate the body, call the gateway (session
 forwarded), persist, respond. The upstream call is the point of no return; nothing after it may return an error status.
@@ -343,7 +324,7 @@ Changing any of these breaks a known consumer.
 | `AUTH_INTROSPECTION_URL`, `AUTH_INTROSPECTION_SECRET`, `X-Introspection-Secret` | infrastructure `agent-service/main.tf`, meta compose, auth-service | Names fixed by `meta/fixtures/introspection.json` |
 | The five auth sentences and their statuses | command-interface, automation-service's classifier | clerk-client's messages |
 | `MONGODB_SRV_HOST`, `MONGODB_URI` | infrastructure `agent-service/main.tf`, meta compose | The same names as market-service's |
-| The MySQL schema | the previous (Go) image, for a rollback | See invariant 7; the `copy_*` and ledger tables are additive and inert for it, and the route columns are nullable |
+| The MongoDB documents | an older image, for a rollback | Only add fields; ids in `counters` only grow |
 | `X-Work-Kind`, `X-Work-Cycle`, `X-Work-Contract`, `X-Work-From`, `X-Work-To`, `X-Work-Good` | fleet-service (on `/copy/apply`), automation-service | 1-64 printable ASCII; stored byte for byte |
 | `/api/agent/v1/earnings*` routes | command-interface, automation-service | Reads public, the cycle report `fleet:control`; null means unknown, never 0 (meta#475) |
 | `/api/agent/v1/copy/*` routes | automation-service (check loop, anomalies, reads), fleet-service (`/copy/apply`, cooldown, cargo), command-interface | Shapes of `Agent`, `Ship`, `Contract` as the live reads; a difference's `fields` names are fixed |
@@ -360,28 +341,22 @@ Changing any of these breaks a known consumer.
   transaction history.
 * **auth-service verifies, this service asks (decision 21).** The answer's `scope` is one string, split on runs of
   space, tab, CR and LF only (fixture v6); it is ABSENT for a scopeless session, which is the empty list.
-* **Agent credits exceed `INT`.** Money columns are `BIGINT` for that reason.
-* **MySQL is `mysql:9`, in compose and in production alike** (`infrastructure/agent-service/main.tf`). Both track
-  the latest 9.x on purpose. Do not pin one side to a different major: MySQL refuses to start against a data
-  directory written by a newer server. `mysql_native_password` was removed in 9, so neither side sets
-  `MYSQL_NATIVE_PASSWORD`; mysql2 authenticates with `caching_sha2_password`. The first sign-in after a MySQL restart
-  needs the server's RSA key, so the pool sets `allowPublicKeyRetrieval` (meta#451: without it the service is down after
-  every MySQL restart, and every deploy restarts MySQL).
+* **Agent credits exceed int32.** Money is int64 for that reason.
+* **MongoDB is a replica set** (transactions need one): `mongo:8.0` with one node in compose and CI, Atlas in production.
 
 ## Testing
 
 | Layer | Where | Harness |
 |---|---|---|
-| Routes, auth, validation, writes, reads | `src/__tests__/app.test.ts`, `reads.test.ts`, `writes.test.ts`, `requestBody.test.ts`, `segments.test.ts`, `policy.test.ts` | supertest against the real app (`testSupport/createTestApp.ts`), `FakeSql` for the DB, a stub gateway and a stub auth centre on loopback |
+| Routes, auth, validation, writes, reads | `src/__tests__/app.test.ts`, `reads.test.ts`, `writes.test.ts`, `requestBody.test.ts`, `segments.test.ts`, `policy.test.ts` | supertest against the real app (`testSupport/createTestApp.ts`), memory stores, a stub gateway and a stub auth centre on loopback |
 | Gateway client and decoding | `client.test.ts`, `decode.test.ts`, `json.test.ts`, `gatewayErrors.test.ts` | stub HTTP server; the pinned fixture |
-| Config, DB, persistence | `config.test.ts`, `db.test.ts`, `sql.test.ts`, `persistence.test.ts` | `FakeSql`; `persistence.test.ts` the memory history store |
+| Config, times, persistence | `config.test.ts`, `time.test.ts`, `persistence.test.ts` | `persistence.test.ts` uses the memory history store |
 | Connections | `connections.test.ts` | real sockets |
-| Real MySQL | `mysql.integration.test.ts`, `copy.integration.test.ts` | run when `TEST_MYSQL_HOST` is set (`TEST_MYSQL_PORT` too) |
-| The history | `history.integration.test.ts` (MongoDB, `TEST_MONGODB_URI`; the copy also needs MySQL), `mongoUnavailable.test.ts`, `columns.test.ts` | the same scenarios against the memory store and MongoDB |
-| The money ledger, rank and earnings per route | `ledger.test.ts` (memory store), `earnings.test.ts` (the fleet read's statement text, the earnings routes in the spec), `ledgerMongo.integration.test.ts` (MongoDB), `ledgerTransfer.integration.test.ts` (MongoDB: bytes on the wire per read), `ledger.integration.test.ts` (MySQL, database `<TEST_MYSQL_DATABASE>-ledger`; goes with MySQL), `ledgerCopy.integration.test.ts` (both): the same scenarios, `testSupport/ledgerScenarios.ts` | supertest, `fakeGame.ts`, entries read through the ledger store |
-| The stored copy | `copy.test.ts` (memory store), `copyMongo.integration.test.ts` (MongoDB; with MySQL too: the answers byte for byte and the difference ids across the move), `copy.integration.test.ts` (MySQL; goes with it): the same scenarios, `testSupport/copyScenarios.ts` | supertest, `testSupport/fakeGame.ts` (a counting fake st-gateway), a fake clock |
+| The history | `history.integration.test.ts` (MongoDB, `TEST_MONGODB_URI`), `mongoUnavailable.test.ts`, `columns.test.ts` | the same scenarios against the memory store and MongoDB |
+| The money ledger, rank and earnings per route | `ledger.test.ts` (memory store), `earnings.test.ts` (the per-ship and shared routes reads, the earnings routes in the spec), `ledgerMongo.integration.test.ts` (MongoDB), `ledgerTransfer.integration.test.ts` (MongoDB: bytes on the wire per read), `readLimits.integration.test.ts` (trades beside full public reads): the same scenarios, `testSupport/ledgerScenarios.ts` | supertest, `fakeGame.ts`, entries read through the ledger store |
+| The stored copy | `copy.test.ts` (memory store), `copyMongo.integration.test.ts` (MongoDB): the same scenarios, `testSupport/copyScenarios.ts` | supertest, `testSupport/fakeGame.ts` (a counting fake st-gateway), a fake clock |
 | Tooling | `dependencies.test.ts`, `runContract.test.ts` | the dependency checker and the contract judge, pure |
-| Black box | `contract/`, via `scripts/run-contract.cjs` | the built image or process, MySQL, stubs it plays itself |
+| Black box | `contract/`, via `scripts/run-contract.cjs` | the built image or process, MongoDB, stubs it plays itself |
 
 Tests sign nothing: tokens are opaque strings a stub auth-service answers for. Never assert on wall-clock
 timing without a two-orders-of-magnitude margin.
@@ -395,8 +370,9 @@ timing without a two-orders-of-magnitude margin.
   answer members the entry needs, add the type to `MovementType` and, if it pays us or is an investment, to `INCOME` or
   `INVESTMENT` (`ledger/index.ts`), and a case in `testSupport/ledgerScenarios.ts`.
 * **A new transaction type:** add it to the list the `?type=` filter, its error message and the spec enum derive from.
-* **A new table or column:** `CREATE TABLE IF NOT EXISTS` in `db/migrate.ts`; for existing databases a nullable column in
-  `ADDED_COLUMNS`, a wider type in `WIDENED_COLUMNS`, an index in `INDEXES`. Money columns are `BIGINT`; time columns are read back as UTC.
+* **A new collection or field:** its name, document and index beside the store that owns it (`db/*Collections.ts`,
+  `db/mongo.ts`). Money is int64; times are UTC. A read whose size grows with the ledger needs a bound in
+  `ledgerTransfer.integration.test.ts`.
 * **A new config value:** read it once at startup in `config.ts`, never per request, and add it to the README's table.
 * **A new tunable:** a named constant with a comment saying what it bounds, plus a row in the README's table.
 * **A new dependency:** a line in `allowed-dependencies.txt`, justified in the PR; `npm ci --ignore-scripts` only. Any lockfile change (a new or upgraded package, a moved dev flag) also needs `npm run snapshot:deps` and the resulting `dependency-snapshot.txt` diff committed: `check:deps` compares every lockfile entry with it. The shared lint config is the one other release tarball (`devDependencies`, v1.1.0+); a bump is `npm install --save-dev <release URL>` and then `npm run lint`.

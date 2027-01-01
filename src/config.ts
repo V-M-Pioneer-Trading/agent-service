@@ -195,13 +195,6 @@ export function loadAuthConfig(env: Env): IntrospectionConfig {
   return { url: rawUrl, secret };
 }
 
-export interface MySqlConfig {
-  readonly host: string;
-  readonly port: string;
-  readonly user: string;
-  readonly password: string;
-  readonly database: string;
-}
 
 /** MONGODB_*: the history store (db/mongo.ts). "" is unset; with neither, the service runs without its history. */
 export interface MongoConfig {
@@ -219,8 +212,6 @@ export interface Config {
   /** AUTOMATION_SERVICE_URL with every trailing slash trimmed: asked before a hand trade on a ship (meta#191). */
   readonly automationServiceUrl: string;
   readonly introspection: IntrospectionConfig;
-  /** MYSQL_*: the pool is opened from these before any port is bound (db/setup.ts). */
-  readonly mysql: MySqlConfig;
   readonly mongo: MongoConfig;
 }
 
@@ -249,12 +240,5 @@ export function loadConfig(env: Env = process.env): Config {
     automationServiceUrl: getEnv(env, "AUTOMATION_SERVICE_URL", DEFAULT_AUTOMATION_URL).replace(/\/+$/, ""),
     introspection,
     mongo: { srvHost: goTrimSpace(env.MONGODB_SRV_HOST ?? ""), uri: goTrimSpace(env.MONGODB_URI ?? "") },
-    mysql: {
-      host: getEnv(env, "MYSQL_HOST", "mysql"),
-      port: getEnv(env, "MYSQL_PORT", "3306"),
-      user: getEnv(env, "MYSQL_USER", "root"),
-      password: getEnv(env, "MYSQL_PASSWORD", "example"),
-      database: getEnv(env, "MYSQL_DATABASE", "vnm-agent-db"),
-    },
   };
 }

@@ -61,19 +61,14 @@ function requireImage(): string {
 /** The environment a service instance is started with. */
 export function defaultEnv(stubs: StubPorts): Record<string, string> {
   const stubHost = process.env['CONTRACT_STUB_HOST'] ?? (isProcessMode() ? '127.0.0.1' : 'host.docker.internal');
-  const mysqlHost = process.env['CONTRACT_MYSQL_HOST'] ?? (isProcessMode() ? '127.0.0.1' : 'host.docker.internal');
+  const mongoHost = (isProcessMode() ? '127.0.0.1' : 'host.docker.internal');
   return {
     PORT: CONTAINER_PORT,
     ST_GATEWAY_URL: `http://${stubHost}:${stubs.gateway}`,
     AUTH_INTROSPECTION_URL: `http://${stubHost}:${stubs.center}/auth/v1/introspect`,
     AUTH_INTROSPECTION_SECRET: stubs.centerSecret,
     CORS_ALLOWED_ORIGIN: CORS_ORIGIN,
-    MYSQL_HOST: mysqlHost,
-    MYSQL_PORT: process.env['CONTRACT_MYSQL_PORT'] ?? '3306',
-    MYSQL_USER: process.env['CONTRACT_MYSQL_USER'] ?? 'root',
-    MYSQL_PASSWORD: process.env['CONTRACT_MYSQL_PASSWORD'] ?? 'example',
-    MYSQL_DATABASE: process.env['CONTRACT_MYSQL_DATABASE'] ?? 'vnm-agent-db',
-    MONGODB_URI: process.env['CONTRACT_MONGODB_URI'] ?? `mongodb://${mysqlHost}:27017/?directConnection=true`,
+    MONGODB_URI: process.env['CONTRACT_MONGODB_URI'] ?? `mongodb://${mongoHost}:27017/?directConnection=true`,
   };
 }
 
