@@ -14,13 +14,13 @@ export class HistoryRefusal extends Error {
   }
 }
 
-function text(value: string, max: number, column: string): string {
+export function text(value: string, max: number, column: string): string {
   // eslint-disable-next-line @typescript-eslint/no-misused-spread -- VARCHAR counts code points, which is what the spread yields
   if ([...value].length > max) throw new HistoryRefusal(`Data too long for column '${column}'`);
   return value;
 }
 
-function integer(value: bigint, bits: 32 | 64, column: string): bigint {
+export function integer(value: bigint, bits: 32 | 64, column: string): bigint {
   if (BigInt.asIntN(bits, value) !== value) throw new HistoryRefusal(`Out of range value for column '${column}'`);
   return value;
 }

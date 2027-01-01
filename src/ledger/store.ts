@@ -142,6 +142,10 @@ export interface RouteCycle {
 }
 
 export interface LedgerStore {
+  /** Rises with every write, so that an answer read before one is not given after it. Absent: nothing is kept. */
+  version?(): number;
+  /** Whether a failed write is worth making again: the store did not take it. Absent: never. */
+  retryable?(err: unknown): boolean;
   /**
    * One ledger's work entries received in `range`, and every work entry of a cycle label that has one received in it or
    * finished in it; null is all of them.
@@ -177,8 +181,13 @@ export interface LedgerStore {
   setChecked(ledgerId: bigint, read: CheckedRead): Promise<void>;
   setResetDate(ledgerId: bigint, resetDate: string): Promise<void>;
   setEndedAt(ledgerId: bigint, at: number): Promise<void>;
-  /** `fn` sees one consistent state, committed when it resolves and dropped when it rejects. */
-  transaction<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T>;
+  /**
+   * `fn` sees one consistent state, committed when it resolves and dropped when it rejects. It may run more than once.
+   * `patient`: no caller is waiting, so a slow store gets the time it takes.
+   */
+  transaction<T>(fn: (tx: LedgerStore) => Promise<T>, patient?: boolean): Promise<T>;
+  /** `transaction` for a `fn` that only reads: it stands in no writer's line. */
+  snapshot<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T>;
 }
 
 const LEDGER_COLUMNS = "id, agent_symbol, headquarters, reset_date, counts_since, opening_credits, accounted_credits, checked_sent_at, checked_received_at, checked_credits, ended_at, opener_game_time";
@@ -438,5 +447,9 @@ export class SqlLedgerStore implements LedgerStore {
 
   transaction<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> {
     return this.sql.transaction((tx) => fn(new SqlLedgerStore(tx)));
+  }
+
+  snapshot<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> {
+    return this.transaction(fn);
   }
 }

@@ -32,8 +32,8 @@ flowchart LR
 
     gateway["st-gateway<br/>shared rate budget"]
     st["SpaceTraders API"]
-    mongo[("MongoDB<br/>contracts, deliveries,<br/>transactions")]
-    mysql[("MySQL<br/>stored copy,<br/>ledger, rank")]
+    mongo[("MongoDB<br/>history, ledger, rank")]
+    mysql[("MySQL<br/>stored copy")]
     auth["auth-service<br/>POST /auth/v1/introspect"]
 
     browser -->|"Clerk session<br/>(human)"| router
@@ -242,7 +242,7 @@ they are not part of the resource API's compatibility surface.
 | GET | `/earnings?hours=` | public | The fleet over time: one-hour buckets, newest first, and their total (meta#475) |
 | GET | `/earnings/ships?hours=`, `/earnings/kinds?hours=` | public | Per ship and per kind of work over a window |
 | GET | `/earnings/contracts`, `/earnings/cycle?cycle=` | public | Per contract, and what one cycle label earned and spent |
-| GET | `/earnings/routes?window=1h\|6h\|reset` | public | Per route: money, finished cycles and their average time, in steps (meta#492); one answer per window, served again for 5 s (meta#524) |
+| GET | `/earnings/routes?window=1h\|6h\|reset` | public | Per route: money, finished cycles and their average time, in steps (meta#492); one answer per window, served again for up to 10 s, until the next write (meta#524, meta#574) |
 | POST | `/earnings/cycles` | `fleet:control` | Report of a finished work cycle: label and route headers, body `startedAt` |
 | GET | `/copy` | public | How the stored copy stands: `{ lastReconciledAt, reconciling, startedAt, latestDifferenceId }` |
 | GET | `/copy/agent`, `/copy/ships`, `/copy/ships/{shipSymbol}`, `/copy/contracts` | public | The stored copy (`Agent`, `Ship`, `Contract`), never a call to the game; 503 + `Retry-After: 10` before the first reconcile |
@@ -317,7 +317,7 @@ That inconsistency is deliberate for now — see known limitations.
 | `MYSQL_PASSWORD` | `example` | Special characters are safe — the pool is built from a config object, not a connection string |
 | `MYSQL_DATABASE` | `vnm-agent-db` | |
 | `MONGODB_SRV_HOST` | none | Production: the Atlas host. TLS, and sign-in as the host's AWS role (no password). Wins over `MONGODB_URI` |
-| `MONGODB_URI` | none | Local runs and tests. With neither set, or an unusable one, the service runs and only the history is unavailable |
+| `MONGODB_URI` | none | Local runs and tests. With neither set, or an unusable one, the service runs; the history, the ledger, the earnings reads and the rank are unavailable |
 
 Both `AUTH_INTROSPECTION_*` variables are required and read before the database wait, so a
 missing one crashes the container immediately with a message naming the variable. Everything
@@ -339,6 +339,45 @@ trade answers as usual, a delivery record answers 500), goes on, and logs `histo
 write failed after … ms`. Every failed write is logged with its row. `/health` and everything that does not use the history keep answering.
 
 A rollback to an image from before this records history in MySQL again, which is not copied later.
+
+### The ledger and the rank
+
+The money ledger and our rank are kept in the same database, collections `ledgers`, `ledgerEntries`, `ledgerCycles`,
+`rank` and `counters` (`src/ledger/mongoStore.ts`, `src/rank/mongoStore.ts`, meta#574). Money is int64, times are UTC to the
+millisecond. Booking a movement and settling a read are each one MongoDB transaction.
+
+On start what MySQL holds is copied once (`db/ledgerCopy.ts`); MySQL is only read. The copy begins only into empty
+collections, writes over its own half after a break-off, and is marked done in `migrations` only when every count, sum of
+money and row agree. It logs one line: `ledger copied from MySQL in … ms: ledgers mysql=… mongodb=…, entries …, cycles …,
+rank …; all rows match field for field` (later starts: `ledger already copied …`). Until then the earnings and rank reads
+answer 500, and a booking waits in memory and is made after the copy; a restart meanwhile loses the waiting ones, and the
+next reconcile shows them as a `difference`.
+
+MongoDB's transfer is limited, so reads move little (`ledgerTransfer.integration.test.ts` measures it at 35,000 entries):
+the sums are made in MongoDB, and the routes read keeps the current ledger's work entries and
+cycles in memory (some tens of MB at most), filled by the first routes read after a start and then asking only for rows it
+has not seen.
+
+Identical earnings, route and rank reads share one answer (`http/sharedReads.ts`): those that arrive together wait for one
+read of the store, and it is given again for at most 10 s. Every write to the store drops it (a booking, a settled read, a
+cycle report, a rank walk), and so does another agent, so no answer is older than the last write; its time window can end
+up to 10 s in the past. This service is the only writer. A failed read is not kept. The traffic is not compressed: with
+compression the driver can leave a call waiting for ever when a connection drops.
+
+With MongoDB away a booking or a reconcile waits at most 3 s and a read at most 10 s. The 3 s are for waiting in line and
+writing together, however many come at once; `POST /copy/apply` answers within them. A trade, which also records history
+(above), waits at most 6 s for the two stores. The work goes on in its turn: a booking under way logs `ledger write landed
+after … ms` or `ledger write failed after … ms`, and the stored copy may lag the trade's answer by that long. A call the
+driver has not ended after 15 s is given up (`… no end within 15000 ms, given up`), which frees the writers' line and the
+start copy; such a call keeps one of the 5 connections until a restart. With all 5 held every ledger, rank and history
+call fails after 2 s until the service is restarted; nothing restarts it by itself. `/health` stays 200 and adds
+`"store": "unavailable"`.
+
+A booking the store did not take is kept in memory, at most 500, and stored in the order it came, every 5 s until the store
+takes it; a booking already there is not added twice. Such a retry has no caller waiting and is not held to the 3 s, so a store that is only slow gets through them one by one. While any wait, a reconcile does not compare the ledger with the game
+(`ledger: not compared with the game …`). One more than 500 is dropped: logged with its type, amount, time and ship, and health adds `"lostBookings": <number dropped since the start>` until a restart. A restart loses the waiting ones and logs
+each (`ledger: lost at the stop: …`); the first reconcile after it books what is missing as one `difference`, without
+type, ship or label.
 
 ### The stored copy
 
@@ -385,7 +424,7 @@ older than its row; the stored agent's credits alone still follow a balance the 
 **Rollback runbook.** The copy tables are inert for the previous image. After reverting this PR and before rolling forward
 again, empty all five (`TRUNCATE TABLE copy_ship, copy_contract, copy_agent, copy_state, copy_difference`, one statement each),
 so that the first reconcile is a first load (no flood of differences) and no stale ship is served. **Never include `ledger` or
-`ledger_entry` or `ledger_cycle`** in that or any truncation: they are not a copy of anything and cannot be rebuilt.
+`ledger_entry` or `ledger_cycle`** in that or any truncation: they are not a copy of anything, and MongoDB was filled from them.
 
 ### The money ledger
 
@@ -447,8 +486,9 @@ in one route: one that names where it goes, then the one that took in most, then
 known, no running ledger, or begun before it counted). Callers of one window share one read and get the same bytes; each of
 them counts against the limit of 20 above.
 
-A rollback needs nothing for the ledger: the previous image ignores its tables. What it handled meanwhile shows up as one
-difference.
+A rollback to the image before meta#574 reads the ledger in MySQL as it was at the copy: what was booked in MongoDB since
+is not there, and what that image books is not copied again. The next reconcile on either side shows the gap as a
+`difference`.
 
 ### Tunable values
 
@@ -471,7 +511,7 @@ ever needed to differ between environments.
 | reset check interval | 60 s | `src/copy/index.ts` | How often the reset date is asked, and a failed replacement tried again (meta#415) |
 | answer window | 30s | `src/ledger/window.ts` | How long after a read a late answer is still held against it |
 | earnings window | 168 h | `src/ledger/earnings.ts` | Most `hours` an earnings read takes (one universe) |
-| hour windows per statement | 24 | `src/ledger/earnings.ts` | The fleet read's one statement text, sent as often as `hours` needs |
+| hour windows per statement | 24 | `src/ledger/earnings.ts` | Windows the fleet read asks the store for at a time, as often as `hours` needs |
 | reads waiting, per queue | 20 | `src/http/readQueue.ts` | Earnings reads (callers sharing a routes read included), `GET /transactions` with the deliveries reads, and `GET /rank`, each behind its one under way; one more is a `503` with `Retry-After: 1` |
 | copy reads waiting | 40 | `src/http/readQueue.ts` | The public reads of the stored copy |
 | rank walk interval | 1 h (looked at every 5 min, first after 1 min) | `src/rank/index.ts` | At most one walk of `GET /agents` an hour, failed ones included; none begins while a call waits in st-gateway's queues |
@@ -486,7 +526,7 @@ ever needed to differ between environments.
 
 ## Storage
 
-The history is in MongoDB (above); its three MySQL tables are only read by the one-off copy. They, the five copy tables and the two ledger tables are created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
+The history, the ledger and the rank are in MongoDB (above); their MySQL tables are only read by the one-off copies. They and the five copy tables are created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
 `information_schema` before widening a column or adding an index, so a boot against an
 up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
 

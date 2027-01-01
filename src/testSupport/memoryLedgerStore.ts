@@ -128,5 +128,8 @@ export class MemoryLedgerStore implements LedgerStore {
     this.state = work.state;
     return result;
   }
+  snapshot<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> {
+    return this.transaction(fn);
+  }
   /* eslint-enable @typescript-eslint/require-await -- end of the Promise-returning doubles */
 }

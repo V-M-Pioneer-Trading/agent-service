@@ -34,6 +34,8 @@ const LIMITS: MongoClientOptions = {
   socketTimeoutMS: SOCKET_TIMEOUT_MS,
   waitQueueTimeoutMS: SELECTION_TIMEOUT_MS,
   maxPoolSize: MAX_POOL_SIZE,
+  // No wire compression: the driver compresses before it writes, and a connection that closes in between leaves the call
+  // waiting for ever (meta#574).
   appName: "agent-service",
   // Money is int64: a BSON long goes in from a bigint and comes back as one, never through a double.
   useBigInt64: true,

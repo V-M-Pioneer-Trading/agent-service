@@ -6,6 +6,7 @@
  */
 
 import type { AnyBulkWriteOperation, Db, Document } from "mongodb";
+import { byBytes } from "./byBytes";
 import { COLLATION, CONTRACTS, DELIVERIES, TRANSACTIONS } from "./mongo";
 import { asText, type Sql, type SqlRow } from "./sql";
 import { deliveryOf, transactionOf, type ContractRow, type DeliveryRow, type TransactionRow, type TransactionType } from "./history";
@@ -79,10 +80,8 @@ async function copyNumbered<T extends object>(
     // LIMIT as text: the binary protocol sends a number as a double, which LIMIT refuses.
     const batch = await sql.execute(`${select} WHERE id > ? ORDER BY id LIMIT ?`, [after, String(BATCH)]);
     if (batch.length === 0) break;
-    await rows.bulkWrite(
-      batch.map((r): AnyBulkWriteOperation<Document & { _id: number }> => ({ updateOne: { filter: { _id: Number(r[0]) }, update: { $setOnInsert: row(r) }, upsert: true } })),
-      { ordered: false },
-    );
+    const writes = batch.map((r): AnyBulkWriteOperation<Document & { _id: number }> => ({ updateOne: { filter: { _id: Number(r[0]) }, update: { $setOnInsert: row(r) }, upsert: true } }));
+    for (const run of byBytes(writes)) await rows.bulkWrite(run, { ordered: false });
     count += batch.length;
     after = Number(batch.at(-1)?.[0]);
     first.push(...batch.slice(0, SAMPLE - first.length));
@@ -104,13 +103,10 @@ async function copyContracts(sql: Sql, db: Db): Promise<{ mysql: number; mongodb
   const source = (await sql.execute("SELECT id, faction_symbol, type, accepted, fulfilled, CAST(raw_json AS CHAR), updated_at FROM contracts ORDER BY id")).map(contract);
   const rows = db.collection<ContractRow>(CONTRACTS);
   const collation = COLLATION;
-  if (source.length > 0) {
-    await rows.bulkWrite(
-      source.map(({ id, ...rest }) => ({ updateOne: { filter: { id }, update: { $setOnInsert: rest }, upsert: true, collation } })),
-      { ordered: false },
-    );
-  }
-  const held = await rows.countDocuments({ id: { $in: source.map((c) => c.id) } }, { collation });
+  const writes = source.map(({ id, ...rest }) => ({ updateOne: { filter: { id }, update: { $setOnInsert: rest }, upsert: true, collation } }));
+  for (const run of byBytes(writes)) await rows.bulkWrite(run, { ordered: false });
+  let held = 0;
+  for (const ids of byBytes(source.map((c) => c.id))) held += await rows.countDocuments({ id: { $in: ids } }, { collation });
   if (held < source.length) throw new Error(`contracts: MongoDB holds ${String(held)} of MySQL's ${String(source.length)} rows`);
   const sample = [...source.slice(0, SAMPLE), ...source.slice(SAMPLE).slice(-SAMPLE)];
   for (const c of sample) {
