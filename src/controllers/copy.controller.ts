@@ -121,7 +121,7 @@ export class CopyController extends Controller {
 
   /** The agent, as the copy has it. */
   @Tags("copy")
-  @Response<string>(503, "no copy yet or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked")
+  @Response<string>(503, "no copy yet, the copy is behind an answered action, or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked")
   @Get("copy/agent")
   public async getCopyAgent(@Request() req: ExpressRequest): Promise<Agent> {
     return await answer<Agent>(req, await copyRead(req, () => copyOf(req).read.agent()));
@@ -129,7 +129,7 @@ export class CopyController extends Controller {
 
   /** Every ship, in the game's order. A ship that has arrived is in orbit at its destination, a cooldown counts down. */
   @Tags("copy")
-  @Response<string>(503, "no copy yet or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked")
+  @Response<string>(503, "no copy yet, the copy is behind an answered action, or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked")
   @Get("copy/ships")
   public async getCopyShips(@Request() req: ExpressRequest): Promise<Ship[]> {
     const copy = copyOf(req);
@@ -142,7 +142,7 @@ export class CopyController extends Controller {
    */
   @Tags("copy")
   @Response<string>(404, "ship not found")
-  @Response<string>(503, "no copy yet or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked")
+  @Response<string>(503, "no copy yet, the copy is behind an answered action, or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked")
   @Get("copy/ships/{shipSymbol}")
   public async getCopyShip(@Path() shipSymbol: string, @Request() req: ExpressRequest): Promise<Ship> {
     const symbol = utf8(lastSegmentOf(req));
@@ -154,7 +154,7 @@ export class CopyController extends Controller {
 
   /** Every contract, in the game's order. */
   @Tags("copy")
-  @Response<string>(503, "no copy yet or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked")
+  @Response<string>(503, "no copy yet, the copy is behind an answered action, or too many copy reads are waiting (Retry-After says when to ask again), or auth-service could not be asked")
   @Get("copy/contracts")
   public async getCopyContracts(@Request() req: ExpressRequest): Promise<Contract[]> {
     return await answer<Contract[]>(req, await copyRead(req, () => copyOf(req).read.contracts()));

@@ -68,6 +68,8 @@ class HoldingStore implements CopyStore {
   pruneDifferences(before: number): Promise<void> { return this.inner.pruneDifferences(before); }
   differences(after: bigint, limit: number): Promise<Difference[]> { return this.inner.differences(after, limit); }
   latestDifferenceId(): Promise<bigint> { return this.inner.latestDifferenceId(); }
+  answered(money: boolean): void { this.inner.answered?.(money); }
+  async reachable(): Promise<void> { await this.inner.reachable?.(); }
   universe(): Promise<string | null> { return this.inner.universe(); }
   setUniverse(resetDate: string): Promise<void> { return this.inner.setUniverse(resetDate); }
 }
