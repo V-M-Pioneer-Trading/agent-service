@@ -124,10 +124,11 @@ export class LedgerDatabase {
     return this.bounded(READ_DEADLINE_MS, null, async () => fn(await this.copied()));
   }
 
-  write<T>(fn: (db: Db) => Promise<T>): Promise<T> {
+  /** `patient`: nobody is waiting for the answer, so only a call the driver never ends is given up. */
+  write<T>(fn: (db: Db) => Promise<T>, patient = false): Promise<T> {
     if (this.client === null) return Promise.reject(new Error("no usable MongoDB setting"));
     const state = { sent: false, withdrawn: false };
-    return this.bounded(DEADLINE_MS, state, () =>
+    return this.bounded(patient ? 2 * this.stuckMs : DEADLINE_MS, state, () =>
       this.writes.run(async () => {
         // Its failure is `start`'s to report; this write waits for the run that succeeds.
         this.copied().catch(() => undefined);
@@ -142,12 +143,13 @@ export class LedgerDatabase {
   }
 
   /** `fn` in one transaction: it sees one state, and what it wrote is there as a whole or not at all. It may run again. */
-  transaction<T>(kind: "read" | "write", fn: (db: Db, session: ClientSession) => Promise<T>): Promise<T> {
-    return this[kind]((db) => {
+  transaction<T>(kind: "read" | "write", fn: (db: Db, session: ClientSession) => Promise<T>, patient = false): Promise<T> {
+    const run = (db: Db): Promise<T> => {
       // Never: `read` and `write` have refused without a client.
       if (this.client === null) throw new Error("no usable MongoDB setting");
       return this.client.withSession((session) => session.withTransaction(() => fn(db, session), { readConcern: new ReadConcern("snapshot"), writeConcern: new WriteConcern("majority") }));
-    });
+    };
+    return kind === "read" ? this.read(run) : this.write(run, patient);
   }
 
   /** `write` is null for a read. */

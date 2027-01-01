@@ -152,13 +152,13 @@ export class MongoLedgerStore implements LedgerStore {
     return found.seq;
   }
 
-  private inTransaction<T>(kind: "read" | "write", fn: (tx: LedgerStore) => Promise<T>): Promise<T> {
+  private inTransaction<T>(kind: "read" | "write", fn: (tx: LedgerStore) => Promise<T>, patient = false): Promise<T> {
     if (this.bound !== undefined) return fn(this);
-    return this.database.transaction(kind, (db, session) => fn(new MongoLedgerStore(this.database, { db, session }, this.mirrors)));
+    return this.database.transaction(kind, (db, session) => fn(new MongoLedgerStore(this.database, { db, session }, this.mirrors)), patient);
   }
 
-  transaction<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> {
-    return this.inTransaction("write", fn);
+  transaction<T>(fn: (tx: LedgerStore) => Promise<T>, patient?: boolean): Promise<T> {
+    return this.inTransaction("write", fn, patient);
   }
 
   snapshot<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> {

@@ -1,6 +1,7 @@
+import request from "supertest";
 import { Copy } from "../copy";
 import { Ledger, MAX_HELD_BOOKINGS, type Recorded } from "../ledger";
-import { noGateway } from "../testSupport/createTestApp";
+import { createTestApp, noGateway } from "../testSupport/createTestApp";
 import { agent } from "../testSupport/fakeGame";
 import { MemoryCopyStore } from "../testSupport/memoryCopyStore";
 import { MemoryLedgerStore } from "../testSupport/memoryLedgerStore";
@@ -41,10 +42,12 @@ describe("bookings while the ledger store is away", () => {
     await pause(60);
     expect(await units(store)).toEqual([1]);
     store.away = "no";
+    // One that comes before they are stored waits behind them.
+    expect(await ledger.record(sale(4))).toBeNull();
     await pause(100);
-    expect(await units(store)).toEqual([1, 2, 3, 4]);
+    expect(await units(store)).toEqual([1, 2, 3, 4, 5]);
     // A new one is written directly again.
-    expect(await ledger.record(sale(4))).toBe(1040n);
+    expect(await ledger.record(sale(5))).toBe(1050n);
     ledger.stop();
   });
 
@@ -54,6 +57,9 @@ describe("bookings while the ledger store is away", () => {
     store.away = "fails";
     for (let n = 0; n <= MAX_HELD_BOOKINGS; n++) await ledger.record(sale(n));
     expect(log.filter((l) => l.includes("dropped"))).toHaveLength(1);
+    // Health says so too, and goes on saying it once the store is back.
+    const { app } = createTestApp({ lostBookings: () => ledger.dropped });
+    expect((await request(app).get("/api/agent/health")).body).toEqual({ status: "ok", lostBookings: 1 });
     store.away = "no";
     await pause(200);
     expect(await units(store)).toHaveLength(MAX_HELD_BOOKINGS);

@@ -37,10 +37,12 @@ describe("identical reads share one answer", () => {
     await earnings.fleet(6);
     await earnings.ships(6);
     await earnings.cycle("a");
-    expect(store.reads).toBe(4);
+    // Another label is another answer.
+    await earnings.cycle("b");
+    expect(store.reads).toBe(5);
     time += 1;
     await earnings.fleet(24);
-    expect(store.reads).toBe(5);
+    expect(store.reads).toBe(6);
   });
 
   it("drops what it kept at every write", async () => {

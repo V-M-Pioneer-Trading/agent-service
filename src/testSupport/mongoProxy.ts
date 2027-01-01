@@ -10,6 +10,8 @@ export interface MongoProxy {
   loseNextCommitAnswer(): void;
   /** Drops every connection; new ones are served. */
   cutAll(): void;
+  /** Every packet from now on is passed on this much later, both ways and in order; 0 ends it. */
+  slow(ms: number): void;
   /** The connections open now pass nothing on any more, and stay open; new ones are served. */
   holdOpen(): void;
   lost(): number;
@@ -20,6 +22,7 @@ export interface MongoProxy {
 
 export async function mongoProxy(target: URL): Promise<MongoProxy> {
   let armed = false;
+  let delay = 0;
   let lost = 0;
   let passed = 0;
   const sockets = new Set<net.Socket>();
@@ -27,6 +30,19 @@ export async function mongoProxy(target: URL): Promise<MongoProxy> {
   const server = net.createServer((down) => {
     const up = net.connect(Number(target.port), target.hostname);
     let cut = false;
+    const queues = new Map<net.Socket, Promise<void>>();
+    const pass = (to: net.Socket, bytes: Buffer): void => {
+      const due = Date.now() + delay;
+      if (delay === 0 && !queues.has(to)) {
+        to.write(bytes);
+        return;
+      }
+      const after = (queues.get(to) ?? Promise.resolve()).then(() => new Promise<void>((done) => setTimeout(done, Math.max(0, due - Date.now())))).then(() => {
+        to.write(bytes);
+        if (queues.get(to) === after) queues.delete(to);
+      });
+      queues.set(to, after);
+    };
     for (const s of [down, up]) {
       sockets.add(s);
       s.on("error", () => undefined);
@@ -39,7 +55,7 @@ export async function mongoProxy(target: URL): Promise<MongoProxy> {
       }
       if (held.has(down)) return;
       passed += bytes.length;
-      up.write(bytes);
+      pass(up, bytes);
     });
     up.on("data", (bytes) => {
       // The server has committed: only its answer is lost.
@@ -49,7 +65,7 @@ export async function mongoProxy(target: URL): Promise<MongoProxy> {
         down.destroy();
       } else {
         passed += bytes.length;
-        down.write(bytes);
+        pass(down, bytes);
       }
     });
   });
@@ -64,6 +80,9 @@ export async function mongoProxy(target: URL): Promise<MongoProxy> {
     },
     holdOpen: () => {
       for (const s of sockets) held.add(s);
+    },
+    slow: (ms) => {
+      delay = ms;
     },
     lost: () => lost,
     bytes: () => passed,

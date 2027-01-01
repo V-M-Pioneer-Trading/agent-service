@@ -181,8 +181,11 @@ export interface LedgerStore {
   setChecked(ledgerId: bigint, read: CheckedRead): Promise<void>;
   setResetDate(ledgerId: bigint, resetDate: string): Promise<void>;
   setEndedAt(ledgerId: bigint, at: number): Promise<void>;
-  /** `fn` sees one consistent state, committed when it resolves and dropped when it rejects. It may run more than once. */
-  transaction<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T>;
+  /**
+   * `fn` sees one consistent state, committed when it resolves and dropped when it rejects. It may run more than once.
+   * `patient`: no caller is waiting, so a slow store gets the time it takes.
+   */
+  transaction<T>(fn: (tx: LedgerStore) => Promise<T>, patient?: boolean): Promise<T>;
   /** `transaction` for a `fn` that only reads: it stands in no writer's line. */
   snapshot<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T>;
 }
