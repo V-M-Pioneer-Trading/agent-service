@@ -1,10 +1,11 @@
 /**
- * @file What a read of the ledger moves between the service and MongoDB (meta#574), when TEST_MONGODB_URI is set. The store
+ * @file What a read of the ledger and of the stored copy moves between the service and MongoDB (meta#574), when TEST_MONGODB_URI is set. The store
  * is far away in production and its transfer is limited, so each read is run against a week's ledger of 35,000 entries
  * through a proxy that counts the bytes on the wire. The bounds are what keeps the polled routes within the limit.
  */
 
 import type { MongoClient } from "mongodb";
+import { MongoCopyStore } from "../copy/mongoStore";
 import { CYCLES, ENTRIES, LEDGERS } from "../db/ledgerCollections";
 import { LedgerDatabase } from "../db/ledgerDatabase";
 import { MongoHistoryStore } from "../db/mongoHistory";
@@ -131,6 +132,48 @@ async function seed(admin: MongoClient): Promise<void> {
     ["earnings/cycle", () => earnings.cycle("0b9c1d2e-000001-4f5a-9b8c-7d6e5f4a3b2c"), 4_000],
   ])("%s", async (name, read, most) => {
     expect(await transfer(name, read)).toBeLessThan(most);
+  });
+
+  it("the stored copy is asked every few seconds: unchanged, a read moves next to nothing", async () => {
+    const copy = new MongoCopyStore(database);
+    // Ships of the size the game's are, no two alike.
+    const doc = (i: number, fuel: number): string =>
+      JSON.stringify({ symbol: `MINE-${String(i)}`, fuel, modules: Array.from({ length: 24 }, (_, m) => ({ symbol: `MODULE_${String((i * 31 + m) % 97)}`, name: `Module ${String(i * m)}`, description: `A module of the ship, number ${String((i * 7919 + m * 101) % 9973)}.`, capacity: (i + m) % 40 })) });
+    await copy.transaction(async (tx) => {
+      await tx.putAgent({ symbol: "MINE", doc: JSON.stringify({ symbol: "MINE", credits: 900_000_000 }), answeredAt: NOW });
+      for (let i = 0; i < SHIPS; i++) await tx.put("ship", { key: `MINE-${String(i)}`, position: i, doc: doc(i, 100), answeredAt: NOW });
+      await tx.setLastReconciledAt(NOW);
+    });
+    measured.push(`one ship's doc: ${String(doc(1, 100).length)} characters`);
+    let fuel = 100;
+    const action = (): Promise<unknown> =>
+      copy.transaction(async (tx) => {
+        await tx.row("ship", "MINE-1");
+        await tx.put("ship", { key: "MINE-1", position: 1, doc: doc(1, --fuel), answeredAt: now });
+      });
+    const reads = {
+      ships: await transfer("copy/ships (site, automation)", () => copy.rows("ship")),
+      agent: await transfer("copy/agent", () => copy.agent()),
+      status: await transfer("copy status (automation)", async () => [await copy.lastReconciledAt(), await copy.latestDifferenceId()]),
+      contracts: await transfer("copy/contracts", () => copy.rows("contract")),
+      differences: await transfer("copy/differences", () => copy.differences(0n, 100)),
+    };
+    const applied = await transfer("applying one action to the copy", action);
+    const after = await transfer("copy/ships after an action", async () => {
+      await action();
+      return await copy.rows("ship");
+    });
+    const reconciled = await transfer("a reconcile that changes nothing", () =>
+      copy.transaction(async (tx) => {
+        await tx.rows("ship");
+        await tx.setLastReconciledAt(now);
+      }),
+    );
+    // Nothing was written in between: nothing is asked.
+    for (const bytes of Object.values(reads)) expect(bytes).toBe(0);
+    expect(applied).toBeLessThan(15_000);
+    expect(after).toBeLessThan(15_000);
+    expect(reconciled).toBeLessThan(15_000);
   });
 
   it("booking, comparing, the rank and the history stay small too", async () => {

@@ -174,6 +174,11 @@ export class Ledger {
     }
   }
 
+  /** Bookings the store has not taken yet. */
+  get waiting(): number {
+    return this.held.length;
+  }
+
   /** Bookings given up since the start because too many were waiting; health tells it. */
   get dropped(): number {
     return this.droppedCount;

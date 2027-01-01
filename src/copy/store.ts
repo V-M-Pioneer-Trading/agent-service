@@ -71,7 +71,12 @@ export interface CopyStore {
   /** 0 when there is none. */
   latestDifferenceId(): Promise<bigint>;
   /** `fn` sees one consistent state, committed when it resolves and dropped when it rejects. */
-  transaction<T>(fn: (tx: CopyStore) => Promise<T>): Promise<T>;
+  /** `patient`: the write of a whole fleet, which gets the longer limit (db/ledgerDatabase.ts). */
+  transaction<T>(fn: (tx: CopyStore) => Promise<T>, patient?: boolean): Promise<T>;
+  /** An action was answered: drop what is kept of earlier reads. For a store that keeps any. */
+  answered?(money: boolean): void;
+  /** A small write: rejects while the store takes none. */
+  probe?(): Promise<void>;
 }
 
 const TABLES = { ship: { table: "copy_ship", key: "symbol" }, contract: { table: "copy_contract", key: "id" } } as const;

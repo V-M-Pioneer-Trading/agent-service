@@ -8,7 +8,7 @@
 import type { Gone, ReadQueue } from "./readQueue";
 
 /** The longest an answer is given again; a window in it ends that much earlier than now. */
-export const KEPT_MS = 10_000;
+export const KEPT_MS = 30_000;
 
 interface Shared {
   readonly stamp: string;

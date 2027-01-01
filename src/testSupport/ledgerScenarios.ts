@@ -33,7 +33,7 @@ async function harness(make: () => Promise<LedgerHandle>) {
   let broken: string | null = null;
   // The store, or a failure for the whole transaction once `fail` was called.
   const store: LedgerStore = Object.assign(Object.create(handle.store) as LedgerStore, {
-    transaction: <T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> => (broken === null ? handle.store.transaction(fn) : Promise.reject(new Error(broken))),
+    transaction: <T>(fn: (tx: LedgerStore) => Promise<T>, patient?: boolean): Promise<T> => (broken === null ? handle.store.transaction(fn, patient) : Promise.reject(new Error(broken))),
     snapshot: <T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> => (broken === null ? handle.store.snapshot(fn) : Promise.reject(new Error(broken))),
   });
   // Whether identical reads share an answer, where the store can say when it changed. The queue's own scenarios switch it off.
@@ -46,7 +46,8 @@ async function harness(make: () => Promise<LedgerHandle>) {
   const logLine = (l: string): void => void log.push(l);
   // What auth-service would say the universe's reset date is; null: it could not be read.
   const universe = { date: null as string | null };
-  const copy = new Copy({ store: new MemoryCopyStore(), ledger: new Ledger(store, logLine), universe: () => Promise.resolve(universe.date), gateway, clock, log: logLine });
+  const ledger = new Ledger(store, logLine, 100);
+  const copy = new Copy({ store: new MemoryCopyStore(), ledger, universe: () => Promise.resolve(universe.date), gateway, clock, log: logLine });
   // Holds the earnings read that is under way, at its first step.
   let gate: Promise<void> = Promise.resolve();
   // How many earnings reads got as far as their first step.
@@ -63,6 +64,15 @@ async function harness(make: () => Promise<LedgerHandle>) {
   const post = (path: string, body?: string, headers: Headers = {}) => {
     const r = request(app).post(`${API}${path}`).set("Authorization", SESSION).set("Content-Type", "application/json").set(headers);
     return body === undefined ? r : r.send(body);
+  };
+  /**
+   * On a loaded machine a store can take longer than a caller waits: the answer is then 204 while its booking is still in
+   * line or held. A scenario that looks at the ledger has to look after it.
+   */
+  const settled = async (): Promise<void> => {
+    await copy.idle();
+    const end = Date.now() + 100_000;
+    while (ledger.waiting > 0 && Date.now() < end) await new Promise((done) => setTimeout(done, 20));
   };
   return {
     game,
@@ -95,8 +105,11 @@ async function harness(make: () => Promise<LedgerHandle>) {
     post,
     get: (path: string) => request(app).get(`${API}${path}`).set("Authorization", SESSION),
     /** `POST /copy/apply`, as fleet-service sends it. */
-    apply: (path: string, data: Json, { headers = {}, receivedAt = iso(clock()) }: { headers?: Headers; receivedAt?: string } = {}) =>
-      post("/copy/apply", JSON.stringify({ method: "POST", path, body: null, data, receivedAt }), headers),
+    apply: async (path: string, data: Json, { headers = {}, receivedAt = iso(clock()) }: { headers?: Headers; receivedAt?: string } = {}) => {
+      const response = await post("/copy/apply", JSON.stringify({ method: "POST", path, body: null, data, receivedAt }), headers);
+      await settled();
+      return response;
+    },
     /** Every entry of every ledger, in the order added. */
     entries: async (): Promise<EntryRow[]> => (await Promise.all((await handle.store.ledgers()).map((l) => handle.store.entries(l.id)))).flat(),
     stop: async () => {

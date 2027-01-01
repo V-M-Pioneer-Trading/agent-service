@@ -42,7 +42,7 @@ class HoldingStore implements CopyStore {
     return { reached: seen, release };
   }
 
-  async transaction<T>(fn: (tx: CopyStore) => Promise<T>): Promise<T> {
+  async transaction<T>(fn: (tx: CopyStore) => Promise<T>, patient?: boolean): Promise<T> {
     const hold = this.next;
     this.next = null;
     return await this.inner.transaction(async (tx) => {
@@ -52,7 +52,7 @@ class HoldingStore implements CopyStore {
         await hold.gate;
       }
       return out;
-    });
+    }, patient);
   }
 
   rows(kind: Kind): Promise<Row[]> { return this.inner.rows(kind); }
@@ -68,6 +68,8 @@ class HoldingStore implements CopyStore {
   pruneDifferences(before: number): Promise<void> { return this.inner.pruneDifferences(before); }
   differences(after: bigint, limit: number): Promise<Difference[]> { return this.inner.differences(after, limit); }
   latestDifferenceId(): Promise<bigint> { return this.inner.latestDifferenceId(); }
+  answered(money: boolean): void { this.inner.answered?.(money); }
+  async probe(): Promise<void> { await this.inner.probe?.(); }
   universe(): Promise<string | null> { return this.inner.universe(); }
   setUniverse(resetDate: string): Promise<void> { return this.inner.setUniverse(resetDate); }
 }

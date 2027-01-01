@@ -146,7 +146,7 @@ interface Copied {
 }
 
 /** Bounds one call to MongoDB (within.ts). */
-type Step = <T>(work: Promise<T>) => Promise<T>;
+export type Step = <T>(work: Promise<T>) => Promise<T>;
 
 async function copyTable(sql: Sql, db: Db, table: Table, step: Step): Promise<Copied> {
   const rows = db.collection<Numbered>(table.collection);

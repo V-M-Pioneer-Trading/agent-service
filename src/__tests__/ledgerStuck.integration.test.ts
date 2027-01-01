@@ -97,6 +97,8 @@ const neverEnds = (real: MongoClient, times: number): MongoClient => {
 
   it("frees the writers' line, and says so", async () => {
     const db = connect(client(uri ?? ""));
+    // Ready first: under load, waiting for the copy could eat the caller's 3 s before the call starts.
+    await db.write(() => Promise.resolve());
     await expect(db.write(() => new Promise(() => undefined))).rejects.toThrow("no end within");
     await expect(db.write(() => Promise.resolve("next"))).resolves.toBe("next");
     expect(log.filter((l) => l.includes("no end within"))).toHaveLength(1);
@@ -130,6 +132,15 @@ const neverEnds = (real: MongoClient, times: number): MongoClient => {
     } finally {
       await proxy.close();
     }
+  });
+
+  it("drops shared answers for a write of money, not for one of the stored copy", async () => {
+    const db = connect(client(uri ?? ""));
+    const start = db.version();
+    await db.write((d) => d.collection("c").insertOne({}), "copy");
+    expect(db.version()).toBe(start);
+    await db.write((d) => d.collection("c").insertOne({}));
+    expect(db.version()).toBeGreaterThan(start);
   });
 
   it("says so while every connection is held by a call that never ends", async () => {

@@ -9,7 +9,7 @@ import http from "node:http";
 import express, { type ErrorRequestHandler, type Request, type Response } from "express";
 import { COPY_LOCAL, EARNINGS_LOCAL, STORE_LOCAL, LOST_BOOKINGS_LOCAL, ERROR_LOG_LOCAL, GATEWAY_LOCAL, HISTORY_LOCAL, RANK_LOCAL, RANK_READS_LOCAL, COPY_READS_LOCAL, HISTORY_READS_LOCAL, SERVICE_EARNINGS_LOCAL } from "./controllers/support";
 import { Copy } from "./copy";
-import { SqlCopyStore } from "./copy/store";
+import { MongoCopyStore } from "./copy/mongoStore";
 import type { HistoryStore } from "./db/history";
 import { LedgerDatabase } from "./db/ledgerDatabase";
 import { openMongo } from "./db/mongo";
@@ -267,7 +267,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
     const ledgerStore = new MongoLedgerStore(books);
     const universe = createUniverseSource(statusUrlFrom(config.introspection.url), STATUS_TIMEOUT_MS, (dates) => rank.observe(dates));
     ledger = new Ledger(ledgerStore, (line) => { console.error(line); });
-    copy = new Copy({ store: new SqlCopyStore(sql), ledger, universe, gateway });
+    copy = new Copy({ store: new MongoCopyStore(books), ledger, universe, gateway });
     rank = new Rank({ store: new MongoRankStore(books), gateway, ourSymbol: async () => (await copy.read.owner())?.symbol ?? null });
     app = createApp({
       corsAllowedOrigin: config.corsAllowedOrigin,
@@ -292,6 +292,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   const server = createHttpServer(app);
   rank.start();
   const stopUniverseWatch = copy.watchUniverse();
+  copy.start();
   history.start();
   books.start();
   server.listen(config.port, () => { console.log(`agent-service listening on :${String(config.port)}`);
@@ -306,6 +307,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
     console.log(`received ${signal}, shutting down`);
     rank.stop();
     stopUniverseWatch();
+    copy.stop();
     server.close(() => {
       // The ledger first: the history closes the client both use.
       ledger.stop();

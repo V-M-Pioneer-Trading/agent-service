@@ -40,6 +40,7 @@ import {
 } from "../gateway/schema";
 import type { Label, Ledger, Movement, MovementType } from "../ledger";
 import type { Mutex } from "./mutex";
+import { foldSymbol, type Behind, type Touched } from "./behind";
 import type { CopyStore, Kind } from "./store";
 
 type Cargo = Ship["cargo"];
@@ -301,7 +302,16 @@ export class Applier {
   private readonly log: (line: string) => void;
   private ignoredLoggedAt = Number.NEGATIVE_INFINITY;
 
-  constructor(store: CopyStore, ledger: Ledger, mutex: Mutex, clock: () => number, log: (line: string) => void) {
+  constructor(
+    store: CopyStore,
+    ledger: Ledger,
+    mutex: Mutex,
+    clock: () => number,
+    log: (line: string) => void,
+    private readonly behind: Behind,
+    /** Called when a write failed: the game has to be read for what it held. */
+    private readonly readAgain: () => void,
+  ) {
     this.store = store;
     this.ledger = ledger;
     this.mutex = mutex;
@@ -329,6 +339,9 @@ export class Applier {
       }
       // A clock that runs ahead of ours must not make the row refuse every later answer.
       const at = Math.min(input.receivedAt.getTime(), this.clock());
+      // Taken before anything is awaited: from here until the copy's write is stored, what it touches is not read (behind.ts).
+      const mark = this.behind.mark(touchedBy(parts), this.clock());
+      this.store.answered?.(parts.movement !== undefined);
       const work = this.mutex.run(async () => {
         // Its own transaction, before the copy's: written also when the copy is not loaded or drops the answer as old, and
         // neither write can cost the other.
@@ -337,6 +350,15 @@ export class Applier {
         else if (parts.movement !== undefined) credits = await this.ledger.record({ ...parts.movement, receivedAt: at, recordedAt: this.clock(), answerStamp: input.receivedAt.getTime(), label: input.label ?? null });
         await this.store.transaction((tx) => write(tx, parts, at, credits));
       });
+      work.then(
+        () => {
+          this.behind.stored(mark);
+        },
+        () => {
+          this.behind.failed(mark);
+          this.readAgain();
+        },
+      );
       await this.waitFor(work, input);
     } catch (err) {
       this.failed(input, err);
@@ -364,6 +386,12 @@ export class Applier {
       clearTimeout(timer);
     }
   }
+}
+
+/** What of the copy an action's answer changes. */
+function touchedBy(parts: Parts): Touched {
+  const ships = [parts.ship?.symbol, parts.gone, parts.transfer?.to].filter((s): s is string => s !== undefined);
+  return { agent: parts.agent !== undefined || parts.movement !== undefined, ships: ships.map(foldSymbol), contracts: parts.contract !== undefined };
 }
 
 /** Where a new row goes: after the last. */

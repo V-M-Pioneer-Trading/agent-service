@@ -154,7 +154,7 @@ export class MongoLedgerStore implements LedgerStore {
 
   private inTransaction<T>(kind: "read" | "write", fn: (tx: LedgerStore) => Promise<T>, patient = false): Promise<T> {
     if (this.bound !== undefined) return fn(this);
-    return this.database.transaction(kind, (db, session) => fn(new MongoLedgerStore(this.database, { db, session }, this.mirrors)), patient);
+    return this.database.transaction(kind, (db, session) => fn(new MongoLedgerStore(this.database, { db, session }, this.mirrors)), undefined, patient);
   }
 
   transaction<T>(fn: (tx: LedgerStore) => Promise<T>, patient?: boolean): Promise<T> {

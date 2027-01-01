@@ -81,12 +81,20 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   accept, fulfil, purchase ship and trade routes call it in process after the history write, never failing the action; a
   construction supply is the one row whose path is not under `/my/` and whose ship comes from the request body) and corrected by
   `reconcile` (single flight; walk at `limit=20` with no page cap, ended by dedupe, a page with nothing new and the total; one transaction, on
-  one in-process mutex shared with `apply`). Rows are `doc` LONGTEXT written by `stringifyJson` and read through the decoder, never a JSON
-  column. **The only reconcile this service starts by itself replaces the copy after a game reset** (meta#415, below); the
-  other triggers live in automation-service. The one other game read the service makes by itself is the rank's walk (meta#525, `rank/`). The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); no route is `session` since meta#306 retired the live reads (the tier stays in `declaring`). Differences follow spec gate item 5 (`copy/reconcile.ts`
-  `shipFields`, `contractFields`); time-moved values are worked out at read (`copy/read.ts` `shipAt`). The tables are additive; before rolling
-  forward after a rollback, truncate all five (README).
-* **A game reset and the copy** (meta#415, `copy/universe.ts`, the one place that decides it). `copy_state.reset_date` is the
+  one in-process mutex shared with `apply`). Rows are `doc` text written by `stringifyJson` and read through the decoder, never as the
+  store's own objects. **This service starts a reconcile by itself only after a game reset** (meta#415, below), **at its start and after an
+  unwritten action** (below); the other triggers live in automation-service. The one other game read the service makes by itself is the rank's walk (meta#525, `rank/`). The six copy reads are tier `none` (meta#199: a visitor is served, a presented bad token is a 401; `publicReads.test.ts` pins the set and the write refusal); no route is `session` since meta#306 retired the live reads (the tier stays in `declaring`). Differences follow spec gate item 5 (`copy/reconcile.ts`
+  `shipFields`, `contractFields`); time-moved values are worked out at read (`copy/read.ts` `shipAt`). The copy is in MongoDB (`copy/mongoStore.ts`, meta#574; `SqlCopyStore` is unused and goes
+  with MySQL): a process serves what it holds, asking nothing, until it next writes the copy (`LedgerDatabase.copyVersion`), and asks
+  again every `ASK_AGAIN_MS` (60 s) at the latest; then the version in the state document says what is new. So **every write
+  of the copy goes through `transaction`**, which bumps both; a row written without it is never seen. Rollback: see README.
+  **No read from before an answered action** (`copy/behind.ts`): `apply` marks what the answer touches before it awaits
+  anything; while the mark is there a read of it waits for the write (`READ_WAIT_MS`, only for marks set before the read began)
+  or answers 503, until the write is stored or a reconcile whose walk began later has stored the game's state. `Copy.catchUp` is
+  the one state machine for a failed mark or a wanted first load: probe the store (`CopyStore.probe`) every `CATCH_UP_MS`, then
+  reconcile, so an outage costs no game call. The marks are memory only, so `Copy.start` (server.ts) marks everything until the
+  first reconcile. A new read of the copy goes through `CopyReader.current`.
+* **A game reset and the copy** (meta#415, `copy/universe.ts`, the one place that decides it). The state's reset date is the
   universe the copy belongs to; a later date from `authStatus.ts` empties the copy and `last_reconciled_at` in one transaction on the
   copy's mutex. No flag: a date without an agent is a replacement still to be done, so it outlives a failed walk and a restart,
   and the reconcile that does it is an ordinary first load (no difference). `Copy.watchUniverse` checks at start and every 60 s,
@@ -138,7 +146,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   and are folded there, not summed in SQL (one statement was six times slower on a week, and the rule stays in one place).
   A week's ledger is some hundred milliseconds of work on the event loop the ship actions use (meta#524), so its rows are
   mapped, folded and written to text in steps (`ledger/steps.ts`, `STEP_ITEMS` to a turn), and there is one answer per window:
-  callers share the read that waits or runs, and its bytes are served again for `KEPT_MS` (10 s, `http/sharedReads.ts`;
+  callers share the read that waits or runs, and its bytes are served again for `KEPT_MS` (30 s, `http/sharedReads.ts`;
   `ROUTES_KEPT_MS`, 5 s, for a store without `version`; `end` says when it was
   worked out). It is for one agent and one current ledger, which with a store that has `version` is a matter of writes, else is looked up on every call (once for all
   who ask at the same moment), so a reset is never answered from before it. A failed read is not kept.
@@ -248,13 +256,13 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
 | `src/controllers/*.controller.ts` | The routes, tsoa-annotated; they shape requests and responses | `gateway`, `db`, `persistence`, `copy`, `ledger` |
 | `src/controllers/support.ts`, `models.ts` | Answer writers, path-symbol helpers; the spec's view of the shapes | `http`, `gateway` |
 | `src/handControl.ts` | The autopilot gate: `requireHandControl(req, ship)`, `createFetchVerdict`, the 409/503 refusal (answered as JSON by the app error handler). Called by every route that acts on one ship, after body validation and before the gateway | `clerk-client` (`kindOf`), `http/muxCompat` |
-| `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the five `copy_*` tables), `mutex.ts` | `gateway`, `db`, `ledger`, `authStatus` |
+| `src/copy/` | The stored copy of agent, ships and contracts (meta#297): `index.ts` (`Copy`: read / apply / reconcile / status), `read.ts`, `apply.ts` (the path table of action families), `reconcile.ts` (the walk and the compare), `store.ts` (the `CopyStore` interface and the old `copy_*` tables), `mongoStore.ts` (MongoDB), `mutex.ts` | `gateway`, `db`, `ledger`, `authStatus` |
 | `src/ledger/` | The money ledger (meta#474): `index.ts` (`Ledger`), `settle.ts` (a read of the game against the movements), `store.ts` (the `LedgerStore` interface and the old MySQL tables), `mongoStore.ts` (MongoDB), `earnings.ts` (`Earnings`, the public reads, the cycle report), `routes.ts` (the per-route fold, meta#492) | `db`, `copy/mutex` |
 | `src/http/readQueue.ts` | `ReadQueue`: the limit of a public read of our own database, one at a time, `MAX_WAITING_READS` (copy: `MAX_WAITING_COPY_READS`) waiting, else 503 | `copy/mutex` |
 | `src/rank/` | Our rank by credits (meta#525): `index.ts` (`Rank`: hourly walk of `GET /agents`, background lane, only while st-gateway's queues are empty), `store.ts` (the `RankStore` interface and the old `rank_state` row), `mongoStore.ts` (MongoDB). `GET /rank` is stored data only | `gateway`, `db` |
 | `src/authStatus.ts` | The universe's reset date from auth-service's public status (2 s, no retry, unknown on any failure); the URL is `AUTH_INTROSPECTION_URL` with `/status` for `/introspect` | stdlib |
 | `src/gateway/` | The only outbound HTTP to st-gateway: `client.ts`, `decode.ts`, `schema.ts`, `json.ts`, `location.ts`, `errors.ts` | stdlib |
-| `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `time.ts`; the ledger and rank: `ledgerDatabase.ts`, `ledgerCollections.ts`, `ledgerCopy.ts`; the history: `history.ts`, `columns.ts`, `mongo.ts`, `mongoHistory.ts`, `historyCopy.ts` | `mysql2`, `mongodb` |
+| `src/db/` | `sql.ts` (mysql2 door), `setup.ts` (startup wait), `migrate.ts` (DDL), `time.ts`; the ledger and rank: `ledgerDatabase.ts`, `ledgerCollections.ts`, `ledgerCopy.ts`; the stored copy: `copyCollections.ts`, `differenceCopy.ts`; the history: `history.ts`, `columns.ts`, `mongo.ts`, `mongoHistory.ts`, `historyCopy.ts` | `mysql2`, `mongodb` |
 | `src/persistence.ts` | Best-effort history writes after the game confirms | `db` |
 | `src/http/` | muxCompat, body, query, json, cors | stdlib |
 | `src/swagger.ts` | Swagger UI over `openapi.json` | `swagger-ui-express` |
@@ -384,7 +392,7 @@ Changing any of these breaks a known consumer.
 | Real MySQL | `mysql.integration.test.ts`, `copy.integration.test.ts` | run when `TEST_MYSQL_HOST` is set (`TEST_MYSQL_PORT` too) |
 | The history | `history.integration.test.ts` (MongoDB, `TEST_MONGODB_URI`; the copy also needs MySQL), `mongoUnavailable.test.ts`, `columns.test.ts` | the same scenarios against the memory store and MongoDB |
 | The money ledger, rank and earnings per route | `ledger.test.ts` (memory store), `earnings.test.ts` (the fleet read's statement text, the earnings routes in the spec), `ledgerMongo.integration.test.ts` (MongoDB), `ledgerTransfer.integration.test.ts` (MongoDB: bytes on the wire per read), `ledger.integration.test.ts` (MySQL, database `<TEST_MYSQL_DATABASE>-ledger`; goes with MySQL), `ledgerCopy.integration.test.ts` (both): the same scenarios, `testSupport/ledgerScenarios.ts` | supertest, `fakeGame.ts`, entries read through the ledger store |
-| The stored copy | `copy.test.ts` (memory store), `copy.integration.test.ts` (MySQL): the same scenarios, `testSupport/copyScenarios.ts` | supertest, `testSupport/fakeGame.ts` (a counting fake st-gateway), a fake clock |
+| The stored copy | `copy.test.ts` (memory store), `copyMongo.integration.test.ts` (MongoDB; with MySQL too: the answers byte for byte and the difference ids across the move), `copy.integration.test.ts` (MySQL; goes with it): the same scenarios, `testSupport/copyScenarios.ts` | supertest, `testSupport/fakeGame.ts` (a counting fake st-gateway), a fake clock |
 | Tooling | `dependencies.test.ts`, `runContract.test.ts` | the dependency checker and the contract judge, pure |
 | Black box | `contract/`, via `scripts/run-contract.cjs` | the built image or process, MySQL, stubs it plays itself |
 

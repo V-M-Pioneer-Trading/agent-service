@@ -32,8 +32,8 @@ flowchart LR
 
     gateway["st-gateway<br/>shared rate budget"]
     st["SpaceTraders API"]
-    mongo[("MongoDB<br/>history, ledger, rank")]
-    mysql[("MySQL<br/>stored copy")]
+    mongo[("MongoDB<br/>history, ledger, rank,<br/>stored copy")]
+    mysql[("MySQL<br/>read once, until removed")]
     auth["auth-service<br/>POST /auth/v1/introspect"]
 
     browser -->|"Clerk session<br/>(human)"| router
@@ -242,7 +242,7 @@ they are not part of the resource API's compatibility surface.
 | GET | `/earnings?hours=` | public | The fleet over time: one-hour buckets, newest first, and their total (meta#475) |
 | GET | `/earnings/ships?hours=`, `/earnings/kinds?hours=` | public | Per ship and per kind of work over a window |
 | GET | `/earnings/contracts`, `/earnings/cycle?cycle=` | public | Per contract, and what one cycle label earned and spent |
-| GET | `/earnings/routes?window=1h\|6h\|reset` | public | Per route: money, finished cycles and their average time, in steps (meta#492); one answer per window, served again for up to 10 s, until the next write (meta#524, meta#574) |
+| GET | `/earnings/routes?window=1h\|6h\|reset` | public | Per route: money, finished cycles and their average time, in steps (meta#492); one answer per window, served again for up to 30 s, until the next write (meta#524, meta#574) |
 | POST | `/earnings/cycles` | `fleet:control` | Report of a finished work cycle: label and route headers, body `startedAt` |
 | GET | `/copy` | public | How the stored copy stands: `{ lastReconciledAt, reconciling, startedAt, latestDifferenceId }` |
 | GET | `/copy/agent`, `/copy/ships`, `/copy/ships/{shipSymbol}`, `/copy/contracts` | public | The stored copy (`Agent`, `Ship`, `Contract`), never a call to the game; 503 + `Retry-After: 10` before the first reconcile |
@@ -359,9 +359,9 @@ cycles in memory (some tens of MB at most), filled by the first routes read afte
 has not seen.
 
 Identical earnings, route and rank reads share one answer (`http/sharedReads.ts`): those that arrive together wait for one
-read of the store, and it is given again for at most 10 s. Every write to the store drops it (a booking, a settled read, a
-cycle report, a rank walk), and so does another agent, so no answer is older than the last write; its time window can end
-up to 10 s in the past. This service is the only writer. A failed read is not kept. The traffic is not compressed: with
+read of the store, and it is given again for at most 30 s. Every write to the store drops it (a booking, a settled read, a
+cycle report, a rank walk; not the stored copy's own writes, which change no money), and so does another agent, so no answer is older than the last write; its time window can end
+up to 30 s in the past. This service is the only writer. A failed read is not kept. The traffic is not compressed: with
 compression the driver can leave a call waiting for ever when a connection drops.
 
 With MongoDB away a booking or a reconcile waits at most 3 s and a read at most 10 s. The 3 s are for waiting in line and
@@ -382,16 +382,20 @@ type, ship or label.
 ### The stored copy
 
 Game data is kept on our side and SpaceTraders is called only when required (meta#297). Ships, contracts and the
-agent are stored in MySQL (`src/copy/`), kept current from the answers of actions (`POST /copy/apply`, and this service's own
+agent are stored in MongoDB (`src/copy/`), kept current from the answers of actions (`POST /copy/apply`, and this service's own
 accept, fulfil, purchase ship, purchase and sell cargo), and corrected by a **reconcile**: the agent, then ships and
 contracts walked at `?page=k&limit=20`, compared with the copy, the game's value taken, one difference recorded per ship,
 contract or agent that differed. A reconcile costs ceil(ships/20) + ceil(contracts/20) + 1 requests (17 for 60 ships and 250
 contracts); the walk has no page cap and ends itself (ids deduplicated, a page with nothing new, the latest `meta.total`), and
 when it falls short of the total the reconcile fails and writes nothing.
 
+A process keeps the copy it has read. This service is the only writer, so until it writes again a read is answered from
+memory and moves nothing; after a write only the rows written since are fetched. It asks the store again at least once a
+minute, so a database emptied or restored by hand is seen within that.
+
 automation-service's check loop and the operator's button call `POST /copy/reconcile`, the only route that reads the game for
-the copy; the `/copy` reads never do (the live read routes were retired in meta#306). The one reconcile this service starts by
-itself is the replacement after a game reset.
+the copy; the `/copy` reads never do (the live read routes were retired in meta#306). This service starts one by itself only after a
+game reset, at its start and after an action whose write was not stored (below).
 
 **A game reset and the copy** (meta#415). The service asks auth-service for the universe's `resetDate` at start and every 60 s
 (only once the copy has been loaded; each reconcile reads it too). A later date than the one the copy was stored under empties
@@ -421,9 +425,33 @@ duplicate delivery of one transfer answer (same `receivedAt`) applies the receiv
 with no retry, and a strict comparison would drop a real second transfer in the same millisecond. An answer is dropped only when
 older than its row; the stored agent's credits alone still follow a balance the ledger vouches for.
 
-**Rollback runbook.** The copy tables are inert for the previous image. After reverting this PR and before rolling forward
-again, empty all five (`TRUNCATE TABLE copy_ship, copy_contract, copy_agent, copy_state, copy_difference`, one statement each),
-so that the first reconcile is a first load (no flood of differences) and no stale ship is served. **Never include `ledger` or
+**Where it is kept** (meta#574): collections `copyShips`, `copyContracts`, `copyAgent`, `copyState` and `copyDifferences`.
+The copy is not taken over from MySQL: the first reconcile after the move fills it, as a first load, and the reads answer 503
+until then. The differences are taken over with their ids (log line `copy differences copied from MySQL: …`), and new ids go
+on after MySQL's highest one, so automation-service's cursor misses and repeats none. A process keeps the copy it has read
+and answers from it without asking MongoDB until it writes the copy again or an action is answered, and for a minute at most;
+then it asks whether the copy changed, and only for what did.
+
+**Never from before an answered action.** From the moment an action's answer is being applied until its write is stored, what
+it touches (`/copy/agent`, `/copy/ships`, `/copy/ships/{s}`, `/copy/contracts`) is not read as before: a read waits for the
+writes that began before it, up to 1 s, and else answers 503 with `Retry-After`. An action that begins after the read does not
+extend the wait. So no caller's time limit matters (fleet-service gives up on `/copy/apply` after 2 s and answers its action). A
+write that failed (MongoDB slow or away) leaves them 503 until the game has been read again. The service does that itself, with
+no credential of its own (as for a game reset): every 5 s it tries a small write to the store, and once one lands it reconciles.
+A new process cannot know what the last one left unwritten, so after every start those reads are 503 until its first reconcile,
+which it starts itself when a copy is stored. A first load that was asked for and failed is tried the same way until one is
+stored; the write of a whole fleet has 30 s, not a caller's 3 s.
+That reconcile costs 1 + ceil(ships/20) + ceil(contracts/20) requests (each list at least one: 3 for two ships and no
+contracts, about 2 s at the gateway budget of 2 requests/s, longer while others queue). A reconcile that failed is
+tried again after 5 s, then 10 s, then 15 s, or up to 60 s while the game does not answer; one that ran and could not be stored
+is followed by the next no sooner than 15 s later, and at once when the store itself was silent in between. Health says why copy
+reads are refused (`"copyBehind"`), also for a copy that no reconcile has stored yet, once somebody has read it.
+
+**Rollback runbook.** An image from before the move reads the copy tables as they were at the move. Empty `copy_ship`,
+`copy_contract` and `copy_agent` before starting it, so that its first reconcile is a first load and serves no stale ship.
+Rolling forward again, empty the collections `copyShips`, `copyContracts` and `copyAgent` first. The difference rows
+the older image found in MySQL meanwhile are **not** taken over then (the take-over runs once): pull them before rolling
+forward if they are wanted. **Never include `ledger` or
 `ledger_entry` or `ledger_cycle`** in that or any truncation: they are not a copy of anything, and MongoDB was filled from them.
 
 ### The money ledger
@@ -526,16 +554,15 @@ ever needed to differ between environments.
 
 ## Storage
 
-The history, the ledger and the rank are in MongoDB (above); their MySQL tables are only read by the one-off copies. They and the five copy tables are created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
+The history, the ledger and the rank are in MongoDB (above); their MySQL tables are only read by the one-off copies. They and the five old copy tables are created and migrated on every boot (`src/db/migrate.ts`). The migration is idempotent: it consults
 `information_schema` before widening a column or adding an index, so a boot against an
 up-to-date database issues no DDL beyond `CREATE TABLE IF NOT EXISTS`.
 
 | Table | Written by | Read by |
 |---|---|---|
 | `contracts`, `contract_deliveries`, `transactions` | nothing since meta#573 | the one-off copy into MongoDB |
-| `copy_ship`, `copy_contract` | `apply`, reconcile | `GET /copy/ships`, `/copy/contracts` (one row per ship or contract: `doc` is the object as written by `stringifyJson`, `position` the game's order) |
-| `copy_agent`, `copy_state` | `apply`, reconcile | `/copy/agent`, `GET /copy` (one row each) |
-| `copy_difference` | reconcile | `GET /copy/differences` |
+| `copy_ship`, `copy_contract`, `copy_agent`, `copy_state` | nothing since meta#574 | nothing |
+| `copy_difference` | nothing since meta#574 | the one-off take-over into MongoDB |
 | `rank_state` | the hourly rank walk; a reconcile's status read writes the reset date and next reset time | `GET /rank` (one row) |
 | `ledger_cycle` | `POST /earnings/cycles` | the routes read (one row per finished cycle and ledger; kept forever) |
 | `ledger`, `ledger_entry` | every applied answer that moved credits; a reconcile writes `difference` rows and the `checked_*`, `reset_date` and `ended_at` columns | the `/earnings` routes (one ledger per agent and headquarters, one row per movement; kept forever) |
