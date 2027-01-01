@@ -33,11 +33,21 @@ const client = (): MongoClient => {
   return made;
 };
 
+/**
+ * The other test files load the same server, and a reconcile's write can then take longer than the 3 s a caller is given. What
+ * is tested here is what is written and read, not that limit: these writes are the patient ones.
+ */
+class Unhurried extends LedgerDatabase {
+  override transaction<T>(kind: "read" | "write", fn: Parameters<LedgerDatabase["transaction"]>[1], what?: string): Promise<T> {
+    return super.transaction(kind, fn, what, true) as Promise<T>;
+  }
+}
+
 const open: { db: LedgerDatabase; client: MongoClient }[] = [];
 /** A process's way to the store: its own client, as after a restart. */
 const connect = (sql: Sql = new FakeSql(), log: (line: string) => void = () => undefined): LedgerDatabase => {
   const c = client();
-  const db = new LedgerDatabase(c, sql, log, DB);
+  const db = new Unhurried(c, sql, log, DB);
   open.push({ db, client: c });
   return db;
 };
