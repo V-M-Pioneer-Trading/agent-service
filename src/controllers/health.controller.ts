@@ -9,7 +9,7 @@ export interface HealthStatus {
   store?: "unavailable";
   /** Present once bookings were dropped because the store did not take them in time: the ledger lacks that many. */
   lostBookings?: number;
-  /** Present once history rows were dropped because too many were waiting for the store: the history lacks that many. */
+  /** Present once history rows were dropped, because too many were waiting or the store refused them: the history lacks that many. */
   lostHistoryRows?: number;
   /** Present while the stored copy answers 503 because the game has not been read again: why. */
   copyBehind?: string;

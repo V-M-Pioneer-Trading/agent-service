@@ -953,7 +953,7 @@
           "lostHistoryRows": {
             "type": "number",
             "format": "double",
-            "description": "Present once history rows were dropped because too many were waiting for the store: the history lacks that many."
+            "description": "Present once history rows were dropped, because too many were waiting or the store refused them: the history lacks that many."
           },
           "copyBehind": {
             "type": "string",

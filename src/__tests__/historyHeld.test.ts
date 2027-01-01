@@ -39,3 +39,13 @@ it("keeps rows up to the limit; above it each one is logged as dropped, health t
   expect(lost).toHaveLength(MAX_HELD);
   expect(lost[0]).toContain('"tradeSymbol":"T0"');
 }, 30_000);
+
+it("keeps a row while the store's address cannot be looked up", async () => {
+  const log: string[] = [];
+  // A name under .invalid never resolves.
+  const store = new MongoHistoryStore(openMongo({ srvHost: "cluster0.example.invalid", uri: "" }, () => undefined), new FakeSql(), (l) => log.push(l));
+  await expect(store.insertTransaction(trade(0))).rejects.toThrow("the history store is unavailable");
+  await store.stop();
+  expect(store.dropped).toBe(0);
+  expect(log.filter((l) => l.startsWith("history: lost at the stop"))).toHaveLength(1);
+}, 30_000);

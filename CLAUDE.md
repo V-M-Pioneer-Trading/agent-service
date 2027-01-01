@@ -205,7 +205,7 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   itself. Reads wait for the one-off copy (`db/historyCopy.ts`, marker in `migrations`). No request waits longer than `DEADLINE_MS` (3 s, `db/mongo.ts`): a write past it counts as failed, goes on, and logs
   its outcome with the row. A trade or delivery row not taken is kept and stored later
   (`db/heldQueue.ts`, shared with the ledger, meta#631): the caller still gets the failure, the `_id` set before the first
-  try keeps it single. Driver errors become
+  try keeps it single. Only an error that can pass is tried again; else the row is dropped, logged and counted. Driver errors become
   `HistoryUnavailable`, whose message goes to the caller and whose cause (it can name the host) goes only to the log.
   Unit tests use `testSupport/memoryHistory.ts`.
 * **The ledger and the rank are in MongoDB** (meta#574): `ledger/mongoStore.ts`, `rank/mongoStore.ts`, collections and

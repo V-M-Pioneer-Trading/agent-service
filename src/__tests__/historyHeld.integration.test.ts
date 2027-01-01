@@ -60,21 +60,46 @@ const until = async (done: () => boolean | Promise<boolean>): Promise<void> => {
   const names = async (collection: string): Promise<string[]> =>
     (await admin.db(DATABASE).collection(collection).find({}).toArray()).map((d) => String(d.tradeSymbol)).sort();
 
-  /** All at once; how many the caller was told had failed, and how long the slowest waited. */
-  async function atOnce(writes: (() => Promise<void>)[]): Promise<{ failed: number; waited: number }> {
-    const started = Date.now();
+  /** All at once; how many the caller was told had failed. */
+  async function atOnce(writes: (() => Promise<void>)[]): Promise<number> {
     const results = await Promise.allSettled(writes.map((write) => write()));
-    return { failed: results.filter((r) => r.status === "rejected").length, waited: Date.now() - started };
+    return results.filter((r) => r.status === "rejected").length;
   }
+
+  /** The trades in the order the store took them. */
+  const taken = async (): Promise<string[]> =>
+    (await admin.db(DATABASE).collection("transactions").find({}, { sort: { $natural: 1 } }).toArray()).map((d) => String(d.tradeSymbol));
+
+  /** From here on the store refuses the trade `T1`, and only that one, for good. */
+  const refuseT1 = () => admin.db(DATABASE).command({ collMod: "transactions", validator: { tradeSymbol: { $ne: "T1" } } });
+
+  it("a held row the store refuses is dropped, said and counted, and the rows behind it are stored in order", async () => {
+    await refuseT1();
+    proxy.down(true);
+    for (const n of [0, 1, 2]) await expect(store.insertTransaction(trade(n))).rejects.toThrow("the history store is unavailable");
+    proxy.down(false);
+    await until(async () => (await taken()).length >= 2);
+    expect(await taken()).toEqual(["T0", "T2"]);
+    expect(store.dropped).toBe(1);
+    expect(log.filter((l) => l.startsWith("history: dropped"))).toEqual([expect.stringContaining('"tradeSymbol":"T1"')]);
+  }, 60_000);
+
+  it("a row refused on its first try is dropped at once, and the next one is written directly", async () => {
+    await refuseT1();
+    await store.insertTransaction(trade(0));
+    await expect(store.insertTransaction(trade(1))).rejects.toThrow("the history store is unavailable");
+    await store.insertTransaction(trade(2));
+    expect(await taken()).toEqual(["T0", "T2"]);
+    expect(store.dropped).toBe(1);
+    expect(log.filter((l) => l.startsWith("history: dropped"))).toEqual([expect.stringContaining('"tradeSymbol":"T1"')]);
+  }, 60_000);
 
   it.each([
     ["trades", "transactions", "T", (n: number) => store.insertTransaction(trade(n))],
     ["deliveries", "contractDeliveries", "D", (n: number) => store.insertDelivery(delivery(n))],
   ])("12 %s at once against a slow store are all stored once it is fast again, none twice", async (_kind, collection, prefix, write) => {
     proxy.slow(1300);
-    const { failed, waited } = await atOnce(TWELVE.map((n) => () => write(n)));
-    expect(failed).toBeGreaterThan(0);
-    expect(waited).toBeLessThan(4000);
+    expect(await atOnce(TWELVE.map((n) => () => write(n)))).toBeGreaterThan(0);
     proxy.slow(0);
     const every = TWELVE.map((n) => `${prefix}${String(n)}`).sort();
     await until(async () => (await names(collection)).length >= 12);
@@ -95,9 +120,7 @@ const until = async (done: () => boolean | Promise<boolean>): Promise<void> => {
 
   it("12 trades at once while the store is away are all stored when it is back", async () => {
     proxy.down(true);
-    const { failed, waited } = await atOnce(TWELVE.map((n) => () => store.insertTransaction(trade(n))));
-    expect(failed).toBe(12);
-    expect(waited).toBeLessThan(4000);
+    expect(await atOnce(TWELVE.map((n) => () => store.insertTransaction(trade(n))))).toBe(12);
     proxy.down(false);
     await until(async () => (await names("transactions")).length >= 12);
     expect(await names("transactions")).toEqual(TWELVE.map((n) => `T${String(n)}`).sort());

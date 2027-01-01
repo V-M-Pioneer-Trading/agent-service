@@ -8,7 +8,8 @@
  *
  * No call waits longer than DEADLINE_MS. A write past it counts as failed but goes on, and its real outcome is logged.
  * A trade or delivery row the store did not take is kept and stored later (heldQueue.ts, meta#631). Its _id is set before
- * the first try, so one that did land is not added twice, and keeps the place it was recorded at in a list.
+ * the first try, so one that did land is not added twice, and keeps the place it was recorded at in a list. A row refused
+ * for good is dropped, so that it does not hold up the ones behind it.
  */
 
 import { MongoServerError, ObjectId, type Collection, type Db, type Filter, type MongoClient } from "mongodb";
@@ -34,7 +35,8 @@ import {
   type TransactionRow,
 } from "./history";
 import { COLLATION, CONTRACTS, DATABASE, DEADLINE_MS, DELIVERIES, TRANSACTIONS } from "./mongo";
-import { STUCK_MS, within } from "./within";
+import { storeAway } from "./ledgerDatabase";
+import { StoreTimeout, STUCK_MS, within } from "./within";
 
 export const COPY_RETRY_MS = 30_000;
 /** How many reads and writes of a process log their time: enough to report the latency, not a line per trade for ever. */
@@ -77,8 +79,15 @@ async function put(db: Db, { collection, doc }: Row): Promise<void> {
   }
 }
 
+/**
+ * Whether the same row may be taken later: the ledger's test, and a lookup of the store's address that failed (a system
+ * error, which the driver passes on as it is). Anything else, known or not, would hold up every row behind this one.
+ */
+const passes = (err: unknown): boolean => storeAway(err) || (typeof err === "object" && err !== null && "syscall" in err);
+
 export class MongoHistoryStore implements HistoryStore {
   private readonly held: HeldQueue<Row>;
+  private refused = 0;
   private readonly indexed: () => Promise<Db>;
   private readonly copied: () => Promise<void>;
   private readonly timed = { read: 0, write: 0 };
@@ -97,9 +106,8 @@ export class MongoHistoryStore implements HistoryStore {
       {
         // Not held to DEADLINE_MS: nobody waits for it, and a store that is only slow gets through them one by one.
         write: (row) => within(this.indexed().then((db) => put(db, row)), STUCK_MS, "history held write", log),
-        // Whatever the store's reason: the rows are checked (columns.ts), so a later try may well be taken.
-        retryable: () => true,
-        failed: (row, err) => { log(`history: failed to store a ${named(row)}: ${reasonOf(err)}`); },
+        retryable: passes,
+        failed: (row, err) => { this.refuse(row, err); },
         dropped: (row) => { log(`history: dropped, ${String(MAX_HELD)} rows are waiting already: ${named(row)}`); },
         stored: (count, waiting) => { log(`history: stored ${String(count)} held rows, ${String(waiting)} still waiting`); },
         lost: (row) => { log(`history: lost at the stop: ${named(row)}`); },
@@ -141,9 +149,9 @@ export class MongoHistoryStore implements HistoryStore {
     attempt();
   }
 
-  /** Rows given up since the start because too many were waiting; health tells it. */
+  /** Rows given up since the start: too many were waiting, or the store refused them. Health tells it. */
   get dropped(): number {
-    return this.held.dropped;
+    return this.held.dropped + this.refused;
   }
 
   async stop(): Promise<void> {
@@ -207,8 +215,15 @@ export class MongoHistoryStore implements HistoryStore {
     } catch (err) {
       // With no usable setting nothing will ever be stored.
       if (this.client === null || !(err instanceof HistoryUnavailable)) throw err;
-      throw this.keep(row, err.cause);
+      if (passes(err.cause)) throw this.keep(row, err.cause);
+      this.refuse(row, err.cause);
+      throw new HistoryUnavailable(new Error(`${reasonOf(err.cause)}; the row is dropped`));
     }
+  }
+
+  private refuse(row: Row, err: unknown): void {
+    this.refused++;
+    this.log(`history: dropped, the store refuses it (${reasonOf(err)}): ${named(row)}`);
   }
 
   /** What the caller is told; the log gets the cause, which says what became of the row. */
@@ -228,7 +243,7 @@ export class MongoHistoryStore implements HistoryStore {
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         if (written !== undefined) this.logLate(work, started, written);
-        reject(new Error(`no answer within ${String(DEADLINE_MS)} ms${written === undefined ? "" : "; the write may still land"}`));
+        reject(new StoreTimeout(`no answer within ${String(DEADLINE_MS)} ms${written === undefined ? "" : "; the write may still land"}`));
       }, DEADLINE_MS);
     });
     try {
