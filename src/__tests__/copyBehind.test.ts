@@ -35,8 +35,9 @@ function gate(): Gate {
 /** The memory store, with an action's write (a transaction that sets no reconcile time) and one ship read to act on. */
 class Unwell {
   failWrites = false;
+  /** The store takes no write at all: the probe fails too. */
+  away = false;
   beforeWrite: Gate | null = null;
-  afterRead: Gate | null = null;
   readonly store: CopyStore;
 
   constructor(inner: MemoryCopyStore) {
@@ -48,13 +49,7 @@ class Unwell {
         },
       }) as CopyStore;
     this.store = bound(inner, {
-      row: async (kind: "ship" | "contract", key: string) => {
-        const row = await inner.row(kind, key);
-        const held = this.afterRead;
-        this.afterRead = null;
-        await held?.pass();
-        return row;
-      },
+      probe: () => (this.away ? Promise.reject(new Error("the store takes no write")) : Promise.resolve()),
       transaction: <T>(fn: (tx: CopyStore) => Promise<T>) =>
         inner.transaction(async (tx) => {
           const did = { reconcile: false };
@@ -71,6 +66,7 @@ class Unwell {
 
 describe("the reads after an answered action", () => {
   let game: FakeGame;
+  let url: string;
   let unwell: Unwell;
   let copy: Copy;
   let app: ReturnType<typeof createTestApp>["app"];
@@ -95,7 +91,8 @@ describe("the reads after an answered action", () => {
   beforeEach(async () => {
     now = T0;
     game = new FakeGame();
-    const gateway = new GatewayClient(`${await game.listen()}/proxy`);
+    url = await game.listen();
+    const gateway = new GatewayClient(`${url}/proxy`);
     unwell = new Unwell(new MemoryCopyStore());
     copy = new Copy({ store: unwell.store, ledger: new Ledger(new MemoryLedgerStore(), () => undefined), gateway, clock: () => ++now, log: () => undefined, catchUpMs: 50 });
     app = createTestApp({ copy, gateway, history: new MemoryHistoryStore(), errorLog: () => undefined }, stubCentre(WRITER)).app;
@@ -105,7 +102,6 @@ describe("the reads after an answered action", () => {
   afterEach(async () => {
     // A test that failed half way leaves no write waiting.
     unwell.beforeWrite?.release();
-    unwell.afterRead?.release();
     copy.stop();
     await game.close();
   });
@@ -154,34 +150,67 @@ describe("the reads after an answered action", () => {
     expect(await status()).toBe("503");
   });
 
-  it("refuses a read during which an action was applied and not written", async () => {
-    gameGoesDown();
-    const held = gate();
-    unwell.afterRead = held;
+  it("does not wait for an action that began after the read", async () => {
+    const first = gate();
+    unwell.beforeWrite = first;
+    const applied = orbit();
+    await first.reached;
     const seen = status();
-    await held.reached;
-    unwell.failWrites = true;
-    await orbit();
-    held.release();
-    expect(await seen).toBe("503");
+    await pause(100);
+    // A second apply, which does not end: it is behind the first in line and holds the gate once the first is through.
+    const second = gate();
+    const later = orbit();
+    await pause(100);
+    unwell.beforeWrite = second;
+    first.release();
+    expect(await seen).toBe("IN_ORBIT");
+    second.release();
+    await Promise.all([applied, later]);
   });
 
-  it("asks the game ever more rarely while every write fails, and at once again after one that is stored", async () => {
-    const before = walks();
+  it("asks the game nothing while the store takes no write, and at once when it takes one again", async () => {
     unwell.failWrites = true;
+    unwell.away = true;
+    await orbit();
+    const before = walks();
+    await pause(500);
+    expect([walks() - before, await status()]).toEqual([0, "503"]);
+    unwell.away = false;
+    unwell.failWrites = false;
+    await pause(200);
+    expect([walks() - before, await status()]).toEqual([1, "DOCKED"]);
+  });
+
+  it("asks the game no more often than every third pause while writes keep failing", async () => {
+    unwell.failWrites = true;
+    const before = walks();
+    const started = Date.now();
     for (let i = 0; i < 20; i++) {
       await orbit();
       await pause(50);
     }
-    // Pauses of 50, 100, 200, 400 and 800 ms: not one walk per action.
-    expect(walks() - before).toBeLessThanOrEqual(7);
-    await pause(1700);
-    unwell.failWrites = false;
-    await orbit();
-    const stored = walks();
-    unwell.failWrites = true;
-    await orbit();
-    await pause(40);
-    expect(walks()).toBeGreaterThan(stored);
+    // Not one walk per action: one at once, then one each 150 ms.
+    expect(walks() - before).toBeLessThanOrEqual(Math.ceil((Date.now() - started) / 150) + 1);
+    expect(walks() - before).toBeLessThan(15);
+  });
+
+  it("tries a first load that failed until one is stored, and health says why meanwhile", async () => {
+    const empty = new MemoryCopyStore();
+    const fresh = new Copy({ store: empty, ledger: new Ledger(new MemoryLedgerStore(), () => undefined), gateway: new GatewayClient(`${url}/proxy`), clock: () => ++now, log: () => undefined, catchUpMs: 50 });
+    const other = createTestApp({ copy: fresh }, stubCentre(WRITER)).app;
+    const health = async (): Promise<unknown> => (await request(other).get("/health")).body as unknown;
+    // A new store nobody has asked about is not behind.
+    expect(await health()).toEqual({ status: "ok" });
+    expect((await request(other).get(`${API}/copy/agent`)).status).toBe(503);
+    expect(await health()).toEqual({ status: "ok", copyBehind: "no reconcile has stored the copy yet" });
+    gameGoesDown();
+    await expect(fresh.reconcile({ authorization: "" })).rejects.toThrow();
+    await pause(20);
+    expect(await health()).toEqual({ status: "ok", copyBehind: "the game did not answer the reconcile" });
+    game.failTarget = null;
+    for (let i = 0; i < 100 && (await request(other).get(`${API}/copy/agent`)).status !== 200; i++) await pause(20);
+    expect((await request(other).get(`${API}/copy/agent`)).status).toBe(200);
+    expect(await health()).toEqual({ status: "ok" });
+    fresh.stop();
   });
 });

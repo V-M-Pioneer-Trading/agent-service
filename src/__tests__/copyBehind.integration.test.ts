@@ -200,10 +200,28 @@ const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
     expect(await next.health()).toEqual({ status: "ok" });
   });
 
+  it("a first load that a slow store takes longer than a caller waits is stored, and reads and health follow", async () => {
+    game.agent = agent("MINE", AFTER);
+    game.ships = Array.from({ length: 60 }, (_, i) => ship(`S-${String(i)}`));
+    const s = run();
+    await s.db.write((db) => db.collection("warm").insertOne({}), "copy");
+    // As server.ts does.
+    s.copy.start();
+    await pause(300);
+    proxy.slow(400);
+    // Whatever this one request answers: nobody sends another.
+    await s.post("/copy/reconcile");
+    proxy.slow(0);
+    const end = Date.now() + 30_000;
+    while ((await s.get("/copy/ships")).status !== 200 && Date.now() < end) await pause(200);
+    expect([((await s.get("/copy/ships")).body as Json[]).length, await s.health()]).toEqual([60, { status: "ok" }]);
+  });
+
   it("a service that starts on an empty copy reads nothing of the game by itself", async () => {
     const s = run();
     s.copy.start();
     await pause(500);
-    expect([(await s.get("/copy/agent")).status, game.requests, await s.health()]).toEqual([503, [], { status: "ok" }]);
+    expect(await s.health()).toEqual({ status: "ok" });
+    expect([(await s.get("/copy/agent")).status, game.requests, await s.health()]).toEqual([503, [], { status: "ok", copyBehind: "no reconcile has stored the copy yet" }]);
   });
 });

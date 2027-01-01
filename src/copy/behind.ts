@@ -2,7 +2,7 @@
  * @file Which parts of the stored copy may be behind an action the game answered (meta#574). A mark is taken when the apply of
  * an answer begins, before anything is written, and goes when the copy's write is stored, or when a reconcile whose walk began
  * after the mark has stored what the game says. While a mark is there, what it touches is not read: a read waits for a write
- * under way and answers 503 when that does not end in time, or has failed. No caller's time limit matters then: fleet-service
+ * under way and answers 503 when that does not end in time, or has failed. It looks only at the marks there when it began. No caller's time limit matters then: fleet-service
  * gives up on `/copy/apply` after 2 s (its `COPY_APPLY_TIMEOUT_MS`) and answers its action.
  *
  * Memory only. A new process cannot know what the last one left unwritten, so it starts with everything marked as failed
@@ -67,6 +67,11 @@ export class Behind {
   /** A reconcile stored what it read of the game from `walkStartedAt` on. */
   readSince(walkStartedAt: number): void {
     for (const mark of this.marks) if (mark.at < walkStartedAt) this.stored(mark);
+  }
+
+  /** Whether the mark is still there: nothing stored what it stands for. */
+  has(mark: Mark): boolean {
+    return this.marks.has(mark);
   }
 
   /** The marks that touch what `of` names; with no argument, all of them. */
