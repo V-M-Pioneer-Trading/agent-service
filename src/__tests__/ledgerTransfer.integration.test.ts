@@ -118,16 +118,16 @@ async function seed(admin: MongoClient): Promise<void> {
   }
 
   it.each([
-    ["earnings?hours=24 (site)", () => earnings.fleet(24), 6_000],
-    ["earnings?hours=6 (automation)", () => earnings.fleet(6), 4_000],
-    ["earnings?hours=168", () => earnings.fleet(168), 25_000],
-    ["earnings/ships?hours=6 (site)", () => earnings.ships(6), 8_000],
+    ["earnings?hours=24 (site)", () => earnings.fleet(24), 30_000],
+    ["earnings?hours=6 (automation)", () => earnings.fleet(6), 20_000],
+    ["earnings?hours=168", () => earnings.fleet(168), 180_000],
+    ["earnings/ships?hours=6 (site)", () => earnings.ships(6), 30_000],
     ["earnings/kinds?hours=168", () => earnings.kinds(168), 5_000],
-    ["earnings/contracts (site)", () => earnings.contracts(), 20_000],
-    ["earnings/routes?window=1h (site)", () => earnings.routes("1h"), 6_000],
-    ["earnings/routes?window=6h (site)", () => earnings.routes("6h"), 6_000],
-    ["earnings/routes?window=reset (site)", () => earnings.routes("reset"), 6_000],
-    ["earnings/cycle", () => earnings.cycle("0b9c1d2e-000001-4f5a-9b8c-7d6e5f4a3b2c"), 3_000],
+    ["earnings/contracts (site)", () => earnings.contracts(), 120_000],
+    ["earnings/routes?window=1h (site)", () => earnings.routes("1h"), 8_000],
+    ["earnings/routes?window=6h (site)", () => earnings.routes("6h"), 8_000],
+    ["earnings/routes?window=reset (site)", () => earnings.routes("reset"), 8_000],
+    ["earnings/cycle", () => earnings.cycle("0b9c1d2e-000001-4f5a-9b8c-7d6e5f4a3b2c"), 4_000],
   ])("%s", async (name, read, most) => {
     expect(await transfer(name, read)).toBeLessThan(most);
   });
@@ -158,6 +158,6 @@ async function seed(admin: MongoClient): Promise<void> {
     for (let i = 0; i < 10; i++) await history.insertDelivery({ contractId: "cmcontract000000000000001", shipSymbol: "MINE-1", tradeSymbol: "IRON_ORE", units: 40n, deliveredAt: at });
     const listed = await transfer("GET /transactions (100 rows)", () => history.listTransactions({ shipSymbol: "", type: null, limit: 100 }));
     const delivered = await transfer("GET /contracts/{id}/deliveries (10 rows)", () => history.deliveriesForContract("cmcontract000000000000001"));
-    for (const [bytes, most] of [[booked, 8_000], [compared, 8_000], [ranked, 2_000], [listed, 10_000], [delivered, 3_000]] as const) expect(bytes).toBeLessThan(most);
+    for (const [bytes, most] of [[booked, 8_000], [compared, 8_000], [ranked, 2_000], [listed, 30_000], [delivered, 3_000]] as const) expect(bytes).toBeLessThan(most);
   });
 });

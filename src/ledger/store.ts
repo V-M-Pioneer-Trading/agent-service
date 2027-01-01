@@ -142,6 +142,8 @@ export interface RouteCycle {
 }
 
 export interface LedgerStore {
+  /** Whether a failed write is worth making again: the store did not take it. Absent: never. */
+  retryable?(err: unknown): boolean;
   /**
    * One ledger's work entries received in `range`, and every work entry of a cycle label that has one received in it or
    * finished in it; null is all of them.

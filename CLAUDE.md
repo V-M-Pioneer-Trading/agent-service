@@ -203,7 +203,10 @@ frozen at Node 24.14), all three pinned by digest and moved by Dependabot; never
   its outcome. `transaction` is for writes (it stands in the writers' line), `snapshot` for reads. A transaction's function
   may run again. Entry and ledger ids are numbers from `counters`, taken in the same transaction, and go on from MySQL's
   highest. `SqlLedgerStore` and `SqlRankStore` are no longer used by the service; they go with MySQL.
-  **What a read moves is limited** (the cluster caps its transfer): the client compresses (zlib), sums are aggregations, and
+  **A store call may never end** (`db/within.ts`): the writers' line, the copy's queue (`APPLY_WAIT_MS`) and the one-off
+  copy each have their own limit, and a booking the store did not take is held and written again (`Ledger`), which is safe
+  only because a movement has one key per ledger. **No wire compression**: with it a dropped connection hangs the call.
+  **What a read moves is limited** (the cluster caps its transfer): sums are aggregations, and
   `routeEntries`/`routeCycles` answer from an in-process mirror of the current ledger that asks for `_id` after the last one
   seen. That is sound only because entries and cycles are never changed or deleted and take their numbers inside the
   transaction that adds them; keep both true. Never a cache that answers without asking. A read that would move rows with

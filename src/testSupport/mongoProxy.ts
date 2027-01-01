@@ -8,6 +8,8 @@ import net from "node:net";
 export interface MongoProxy {
   readonly url: string;
   loseNextCommitAnswer(): void;
+  /** Drops every connection; new ones are served. */
+  cutAll(): void;
   lost(): number;
   /** Bytes passed on so far, requests and answers. */
   bytes(): number;
@@ -51,6 +53,10 @@ export async function mongoProxy(target: URL): Promise<MongoProxy> {
   return {
     url: `mongodb://127.0.0.1:${String(port)}/?directConnection=true`,
     loseNextCommitAnswer: () => { armed = true; },
+    cutAll: () => {
+      for (const s of sockets) s.destroy();
+      sockets.clear();
+    },
     lost: () => lost,
     bytes: () => passed,
     close: async () => {

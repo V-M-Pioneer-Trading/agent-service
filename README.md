@@ -354,12 +354,24 @@ answer 500, and a booking waits in memory and is made after the copy; a restart 
 next reconcile shows them as a `difference`.
 
 MongoDB's transfer is limited, so reads move little (`ledgerTransfer.integration.test.ts` measures it at 35,000 entries):
-the traffic is zlib-compressed, the sums are made in MongoDB, and the routes read keeps the current ledger's work entries and
+the sums are made in MongoDB, and the routes read keeps the current ledger's work entries and
 cycles in memory (some tens of MB at most), filled by the first routes read after a start and then asking only for rows it
-has not seen. Every read asks, so nothing it shows is older than the store.
+has not seen. Every read asks, so nothing it shows is older than the store. The traffic is not compressed: with
+compression the driver can leave a call waiting for ever when a connection drops.
 
-With MongoDB away a booking or a reconcile waits at most 3 s and a read at most 10 s. A booking past that goes on and logs
-`ledger write landed after … ms` or `ledger write failed after … ms`. `/health` stays 200 and adds `"store": "unavailable"`.
+With MongoDB away a booking or a reconcile waits at most 3 s and a read at most 10 s. The 3 s are for waiting in line and
+writing together, however many come at once; `POST /copy/apply` answers within them. A trade, which also records history
+(above), waits at most 6 s for the two stores. The work goes on in its turn: a booking under way logs `ledger write landed
+after … ms` or `ledger write failed after … ms`, and the stored copy may lag the trade's answer by that long. A call the
+driver has not ended after 15 s is given up (`… no end within 15000 ms, given up`), which frees the writers' line and the
+start copy; such a call keeps one of the 5 connections until a restart. `/health` stays 200 and adds
+`"store": "unavailable"`.
+
+A booking the store did not take is kept in memory, at most 500, and stored in the order it came, every 5 s until the store
+takes it; a booking already there is not added twice. While any wait, a reconcile does not compare the ledger with the game
+(`ledger: not compared with the game …`). One more than 500 is dropped and logged. A restart loses the waiting ones and logs
+each (`ledger: lost at the stop: …`); the first reconcile after it books what is missing as one `difference`, without
+type, ship or label.
 
 ### The stored copy
 

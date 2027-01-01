@@ -253,23 +253,19 @@ async function answers(store: LedgerStore, ranks: RankStore): Promise<[string, n
     db.start();
     const store = new MongoLedgerStore(db);
     const ours = (await new SqlLedgerStore(sql).ledgers())[1];
-    const booked = store.transaction(async (tx) => {
-      // The ledger that was copied, not a new one beside it.
-      const found = await tx.ledgersOf(OWNER.symbol, OWNER.headquarters);
-      expect(found).toHaveLength(2);
-      await tx.add({ ...entry(ours?.id ?? 0n, 1), movementKey: "arrived" }, 42n);
-    });
-    // Past the deadline the caller is answered; the booking still waits.
-    await expect(booked).rejects.toThrow("the write may still land");
+    const book = (): Promise<void> =>
+      store.transaction(async (tx) => {
+        // The ledger that was copied, not a new one beside it.
+        const found = await tx.ledgersOf(OWNER.symbol, OWNER.headquarters);
+        expect(found).toHaveLength(2);
+        await tx.add({ ...entry(ours?.id ?? 0n, 1), movementKey: "arrived" }, 42n);
+      });
+    // Past the deadline the caller is answered and the write withdrawn; `Ledger` keeps the booking and makes it again.
+    await expect(book()).rejects.toThrow("nothing was sent");
     expect(await count(ENTRIES)).toBeLessThan(ENTRY_COUNT);
     release();
-    await new Promise<void>((resolve) => {
-      const poll = (): void => {
-        if (log.some((l) => l.startsWith("ledger write landed"))) resolve();
-        else setTimeout(poll, 50);
-      };
-      poll();
-    });
+    while (!log.some((l) => l.startsWith("ledger copied from MySQL"))) await new Promise((done) => setTimeout(done, 50));
+    await book();
     const entries = await store.entries(ours?.id ?? 0n);
     expect(entries.filter((e) => e.movementKey === "arrived")).toHaveLength(1);
     expect(entries.at(-1)?.movementKey).toBe("arrived");

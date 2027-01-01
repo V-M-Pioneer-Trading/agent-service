@@ -284,6 +284,12 @@ export interface ApplyInput {
 const stringify = (value: unknown): string => stringifyJson(value);
 const parse = <S extends Schema>(schema: S, doc: string): Decoded<S> => decode(schema, Buffer.from(doc, "utf8"));
 
+/**
+ * The longest a caller of `apply` waits, in line for the copy and writing together: six trades at once must not add up to
+ * more than a trade's caller waits (db/mongo.ts). The work goes on in its turn.
+ */
+export const APPLY_WAIT_MS = 3000;
+
 /** How often the "no action family of ours" line may be logged. */
 const IGNORED_LOG_EVERY_MS = 60_000;
 
@@ -323,7 +329,7 @@ export class Applier {
       }
       // A clock that runs ahead of ours must not make the row refuse every later answer.
       const at = Math.min(input.receivedAt.getTime(), this.clock());
-      await this.mutex.run(async () => {
+      const work = this.mutex.run(async () => {
         // Its own transaction, before the copy's: written also when the copy is not loaded or drops the answer as old, and
         // neither write can cost the other.
         let credits: bigint | null = null;
@@ -331,8 +337,31 @@ export class Applier {
         else if (parts.movement !== undefined) credits = await this.ledger.record({ ...parts.movement, receivedAt: at, recordedAt: this.clock(), answerStamp: input.receivedAt.getTime(), label: input.label ?? null });
         await this.store.transaction((tx) => write(tx, parts, at, credits));
       });
+      await this.waitFor(work, input);
     } catch (err) {
-      this.log(`copy: failed to apply ${input.method} ${input.path}: ${err instanceof Error ? err.message : String(err)}`);
+      this.failed(input, err);
+    }
+  }
+
+  private failed(input: ApplyInput, err: unknown): void {
+    this.log(`copy: failed to apply ${input.method} ${input.path}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  private async waitFor(work: Promise<void>, input: ApplyInput): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<"late">((resolve) => {
+      timer = setTimeout(() => {
+        resolve("late");
+      }, APPLY_WAIT_MS);
+    });
+    try {
+      if ((await Promise.race([work, limit])) !== "late") return;
+      this.log(`copy: ${input.method} ${input.path} is not applied after ${String(APPLY_WAIT_MS)} ms; it goes on in its turn`);
+      work.catch((err: unknown) => {
+        this.failed(input, err);
+      });
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

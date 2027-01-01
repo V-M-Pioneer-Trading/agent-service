@@ -6,25 +6,32 @@
  *  - a write waits, in the order it came, and runs after the copy. A booking that went into a store still empty would open a
  *    second ledger beside the one that is about to arrive.
  *
- * No caller waits longer than its deadline. A write past it counts as failed but goes on, and its real outcome is logged: it
- * may land, once (a transaction the driver runs again had written nothing, and a commit it sends again is the same commit).
- * The writes of a process take turns here, also one whose caller has given up.
+ * No caller waits longer than its deadline, in line and writing together. A write still in line then is withdrawn: nothing of
+ * it was sent. One that is under way counts as failed but goes on, and its real outcome is logged: it may land, once. The
+ * writes of a process take turns here. A call the driver never ends (within.ts) is given up after `stuckMs`, which frees the
+ * line and the one-off copy; so every write made here may be made again.
  */
 
-import { MongoNetworkError, MongoServerSelectionError, ReadConcern, WriteConcern, type ClientSession, type Db, type MongoClient } from "mongodb";
+import { MongoError, MongoNetworkError, MongoServerSelectionError, ReadConcern, WriteConcern, type ClientSession, type Db, type MongoClient } from "mongodb";
 import { Mutex } from "../copy/mutex";
 import { reasonOf } from "./history";
 import { createLedgerIndexes } from "./ledgerCollections";
 import { copyLedger } from "./ledgerCopy";
 import { DATABASE, DEADLINE_MS } from "./mongo";
 import type { Sql } from "./sql";
+import { StoreTimeout, STUCK_MS, within } from "./within";
 
 export const COPY_RETRY_MS = 30_000;
 /** The longest a read waits: the routes read holds a week of entries, which takes more than a write. */
 export const READ_DEADLINE_MS = 10_000;
 
-const storeAway = (err: unknown): boolean =>
-  err instanceof MongoNetworkError || err instanceof MongoServerSelectionError || (err instanceof Error && err.name === "MongoTopologyClosedError");
+/** Whether the store did not take the call, or may not have: the same write is worth making again. */
+export const storeAway = (err: unknown): boolean =>
+  err instanceof StoreTimeout ||
+  err instanceof MongoNetworkError ||
+  err instanceof MongoServerSelectionError ||
+  (err instanceof MongoError && (err.hasErrorLabel("RetryableWriteError") || err.hasErrorLabel("TransientTransactionError"))) ||
+  (err instanceof Error && (err.name === "MongoTopologyClosedError" || err.name === "MongoWaitQueueTimeoutError"));
 
 export class LedgerDatabase {
   private readonly writes = new Mutex();
@@ -41,6 +48,7 @@ export class LedgerDatabase {
     private readonly sql: Sql,
     private readonly log: (line: string) => void = console.log,
     private readonly database: string = DATABASE,
+    private readonly stuckMs: number = STUCK_MS,
   ) {
     let settle!: LedgerDatabase["settleReady"];
     this.ready = new Promise((resolve, reject) => {
@@ -90,10 +98,11 @@ export class LedgerDatabase {
     this.copying ??= (async () => {
       if (this.client === null) throw new Error("no usable MongoDB setting");
       // As in mongoHistory.ts: after a failed first connect nothing else would connect again.
-      await this.client.connect();
+      const step = <T>(work: Promise<T>): Promise<T> => within(work, this.stuckMs, "ledger copy", this.log);
+      await step(this.client.connect());
       const db = this.client.db(this.database);
-      await createLedgerIndexes(db);
-      await copyLedger(this.sql, db, this.log);
+      await step(createLedgerIndexes(db));
+      await copyLedger(this.sql, db, this.log, step);
       this.away = false;
       this.settleReady.resolve(db);
       return db;
@@ -106,16 +115,20 @@ export class LedgerDatabase {
   }
 
   read<T>(fn: (db: Db) => Promise<T>): Promise<T> {
-    return this.bounded(READ_DEADLINE_MS, false, async () => fn(await this.copied()));
+    return this.bounded(READ_DEADLINE_MS, null, async () => fn(await this.copied()));
   }
 
   write<T>(fn: (db: Db) => Promise<T>): Promise<T> {
     if (this.client === null) return Promise.reject(new Error("no usable MongoDB setting"));
-    return this.bounded(DEADLINE_MS, true, () =>
+    const state = { sent: false, withdrawn: false };
+    return this.bounded(DEADLINE_MS, state, () =>
       this.writes.run(async () => {
         // Its failure is `start`'s to report; this write waits for the run that succeeds.
         this.copied().catch(() => undefined);
-        return await fn(await this.ready);
+        const db = await this.ready;
+        if (state.withdrawn) throw new StoreTimeout("withdrawn while in line");
+        state.sent = true;
+        return await within(fn(db), this.stuckMs, "ledger write", this.log);
       }),
     );
   }
@@ -129,7 +142,8 @@ export class LedgerDatabase {
     });
   }
 
-  private async bounded<T>(ms: number, writes: boolean, fn: () => Promise<T>): Promise<T> {
+  /** `write` is null for a read. */
+  private async bounded<T>(ms: number, write: { sent: boolean; withdrawn: boolean } | null, fn: () => Promise<T>): Promise<T> {
     const started = Date.now();
     const work = fn();
     work.then(
@@ -144,8 +158,15 @@ export class LedgerDatabase {
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         this.away = true;
-        if (writes) this.logLate(work, started);
-        reject(new Error(`the ledger store gave no answer within ${String(ms)} ms${writes ? "; the write may still land" : ""}`));
+        let end = "";
+        if (write?.sent === true) {
+          this.logLate(work, started);
+          end = "; the write may still land";
+        } else if (write !== null) {
+          write.withdrawn = true;
+          end = "; nothing was sent";
+        }
+        reject(new StoreTimeout(`the ledger store gave no answer within ${String(ms)} ms${end}`));
       }, ms);
     });
     try {
