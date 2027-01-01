@@ -17,6 +17,10 @@ const makeRow = async (db: Db): Promise<void> => {
 export class MongoRankStore implements RankStore {
   constructor(private readonly database: LedgerDatabase) {}
 
+  version(): number {
+    return this.database.version();
+  }
+
   read(): Promise<StoredRank> {
     return this.database.read(async (db) => {
       const found = await rows(db).findOne(ONE);

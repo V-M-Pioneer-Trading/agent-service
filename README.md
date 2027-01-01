@@ -242,7 +242,7 @@ they are not part of the resource API's compatibility surface.
 | GET | `/earnings?hours=` | public | The fleet over time: one-hour buckets, newest first, and their total (meta#475) |
 | GET | `/earnings/ships?hours=`, `/earnings/kinds?hours=` | public | Per ship and per kind of work over a window |
 | GET | `/earnings/contracts`, `/earnings/cycle?cycle=` | public | Per contract, and what one cycle label earned and spent |
-| GET | `/earnings/routes?window=1h\|6h\|reset` | public | Per route: money, finished cycles and their average time, in steps (meta#492); one answer per window, served again for 5 s (meta#524) |
+| GET | `/earnings/routes?window=1h\|6h\|reset` | public | Per route: money, finished cycles and their average time, in steps (meta#492); one answer per window, served again for up to 10 s, until the next write (meta#524, meta#574) |
 | POST | `/earnings/cycles` | `fleet:control` | Report of a finished work cycle: label and route headers, body `startedAt` |
 | GET | `/copy` | public | How the stored copy stands: `{ lastReconciledAt, reconciling, startedAt, latestDifferenceId }` |
 | GET | `/copy/agent`, `/copy/ships`, `/copy/ships/{shipSymbol}`, `/copy/contracts` | public | The stored copy (`Agent`, `Ship`, `Contract`), never a call to the game; 503 + `Retry-After: 10` before the first reconcile |
@@ -356,7 +356,12 @@ next reconcile shows them as a `difference`.
 MongoDB's transfer is limited, so reads move little (`ledgerTransfer.integration.test.ts` measures it at 35,000 entries):
 the sums are made in MongoDB, and the routes read keeps the current ledger's work entries and
 cycles in memory (some tens of MB at most), filled by the first routes read after a start and then asking only for rows it
-has not seen. Every read asks, so nothing it shows is older than the store. The traffic is not compressed: with
+has not seen.
+
+Identical earnings, route and rank reads share one answer (`http/sharedReads.ts`): those that arrive together wait for one
+read of the store, and it is given again for at most 10 s. Every write to the store drops it (a booking, a settled read, a
+cycle report, a rank walk), and so does another agent, so no answer is older than the last write; its time window can end
+up to 10 s in the past. This service is the only writer. A failed read is not kept. The traffic is not compressed: with
 compression the driver can leave a call waiting for ever when a connection drops.
 
 With MongoDB away a booking or a reconcile waits at most 3 s and a read at most 10 s. The 3 s are for waiting in line and
@@ -364,7 +369,8 @@ writing together, however many come at once; `POST /copy/apply` answers within t
 (above), waits at most 6 s for the two stores. The work goes on in its turn: a booking under way logs `ledger write landed
 after … ms` or `ledger write failed after … ms`, and the stored copy may lag the trade's answer by that long. A call the
 driver has not ended after 15 s is given up (`… no end within 15000 ms, given up`), which frees the writers' line and the
-start copy; such a call keeps one of the 5 connections until a restart. `/health` stays 200 and adds
+start copy; such a call keeps one of the 5 connections until a restart. With all 5 held every ledger, rank and history
+call fails after 2 s until the service is restarted; nothing restarts it by itself. `/health` stays 200 and adds
 `"store": "unavailable"`.
 
 A booking the store did not take is kept in memory, at most 500, and stored in the order it came, every 5 s until the store

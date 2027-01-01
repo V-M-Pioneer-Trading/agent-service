@@ -132,6 +132,26 @@ const neverEnds = (real: MongoClient, times: number): MongoClient => {
     }
   });
 
+  it("says so while every connection is held by a call that never ends", async () => {
+    const proxy = await mongoProxy(new URL(uri ?? ""));
+    try {
+      // One connection and no socket limit: the first hung call keeps it for good, as five of them would keep the pool.
+      const one = new MongoClient(proxy.url, { maxPoolSize: 1, waitQueueTimeoutMS: 500, serverSelectionTimeoutMS: 2000, heartbeatFrequencyMS: 500, runtimeAdapters: { os } });
+      const db = connect(one);
+      const add = (): Promise<unknown> => db.write((d) => d.collection("c").insertOne({}));
+      await add();
+      expect(db.reachable()).toBe(true);
+      proxy.holdOpen();
+      await expect(add()).rejects.toThrow();
+      await pause(2500);
+      await expect(add()).rejects.toThrow();
+      await expect(db.read((d) => d.collection("c").countDocuments())).rejects.toThrow("connection");
+      expect(db.reachable()).toBe(false);
+    } finally {
+      await proxy.close();
+    }
+  });
+
   it("copies after connections were cut at the start, with compression on", async () => {
     const proxy = await mongoProxy(new URL(uri ?? ""));
     try {

@@ -41,6 +41,7 @@ export class LedgerDatabase {
   private away: boolean;
   private retry: NodeJS.Timeout | undefined;
   private stopped = false;
+  private changes = 0;
 
   /** `client` is null when no setting is usable: every call then fails at once. */
   constructor(
@@ -57,6 +58,11 @@ export class LedgerDatabase {
     this.ready.catch(() => undefined);
     this.settleReady = settle;
     this.away = client === null;
+  }
+
+  /** Rises when a write starts and again when it ends, however late: what was read before is then no longer the store. */
+  version(): number {
+    return this.changes;
   }
 
   /** Whether the last thing asked of the store was answered. */
@@ -128,7 +134,9 @@ export class LedgerDatabase {
         const db = await this.ready;
         if (state.withdrawn) throw new StoreTimeout("withdrawn while in line");
         state.sent = true;
-        return await within(fn(db), this.stuckMs, "ledger write", this.log);
+        this.changes++;
+        const call = fn(db).finally(() => this.changes++);
+        return await within(call, this.stuckMs, "ledger write", this.log);
       }),
     );
   }

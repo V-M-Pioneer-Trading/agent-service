@@ -142,6 +142,8 @@ export interface RouteCycle {
 }
 
 export interface LedgerStore {
+  /** Rises with every write, so that an answer read before one is not given after it. Absent: nothing is kept. */
+  version?(): number;
   /** Whether a failed write is worth making again: the store did not take it. Absent: never. */
   retryable?(err: unknown): boolean;
   /**

@@ -7,6 +7,8 @@
  * read said (authStatus.ts); this file asks for neither.
  */
 
+import { STAYS } from "../http/readQueue";
+import { KEPT_MS, SharedReads } from "../http/sharedReads";
 import type { Caller, GatewayClient } from "../gateway/client";
 import { rfc3339OfMillis } from "../db/time";
 import type { RankedAgent, Ranking, RankStore, UniverseStatus } from "./store";
@@ -85,11 +87,14 @@ export class Rank {
   private readonly stopped = new AbortController();
   private timer: NodeJS.Timeout | undefined;
 
+  private readonly shared: SharedReads;
+
   constructor(deps: RankDeps) {
     this.store = deps.store;
     this.gateway = deps.gateway;
     this.ourSymbol = deps.ourSymbol;
     this.clock = deps.clock ?? Date.now;
+    this.shared = new SharedReads(this.clock);
     this.log = deps.log ?? ((line) => { console.error(line); });
   }
 
@@ -118,7 +123,13 @@ export class Rank {
     }
   }
 
-  async read(): Promise<AgentRank> {
+  read(): Promise<AgentRank> {
+    const version = this.store.version?.();
+    if (version === undefined) return this.stored();
+    return this.shared.get("rank", String(version), KEPT_MS, STAYS, () => this.stored());
+  }
+
+  private async stored(): Promise<AgentRank> {
     const { ranking, nextResetAt } = await this.store.read();
     return {
       ranking: ranking === null ? null : { ...ranking, computedAt: rfc3339OfMillis(ranking.computedAt) },

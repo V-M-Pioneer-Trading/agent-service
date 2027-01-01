@@ -10,6 +10,8 @@ export interface MongoProxy {
   loseNextCommitAnswer(): void;
   /** Drops every connection; new ones are served. */
   cutAll(): void;
+  /** The connections open now pass nothing on any more, and stay open; new ones are served. */
+  holdOpen(): void;
   lost(): number;
   /** Bytes passed on so far, requests and answers. */
   bytes(): number;
@@ -21,6 +23,7 @@ export async function mongoProxy(target: URL): Promise<MongoProxy> {
   let lost = 0;
   let passed = 0;
   const sockets = new Set<net.Socket>();
+  const held = new WeakSet<net.Socket>();
   const server = net.createServer((down) => {
     const up = net.connect(Number(target.port), target.hostname);
     let cut = false;
@@ -34,11 +37,13 @@ export async function mongoProxy(target: URL): Promise<MongoProxy> {
         armed = false;
         cut = true;
       }
+      if (held.has(down)) return;
       passed += bytes.length;
       up.write(bytes);
     });
     up.on("data", (bytes) => {
       // The server has committed: only its answer is lost.
+      if (held.has(down)) return;
       if (cut) {
         lost++;
         down.destroy();
@@ -56,6 +61,9 @@ export async function mongoProxy(target: URL): Promise<MongoProxy> {
     cutAll: () => {
       for (const s of sockets) s.destroy();
       sockets.clear();
+    },
+    holdOpen: () => {
+      for (const s of sockets) held.add(s);
     },
     lost: () => lost,
     bytes: () => passed,

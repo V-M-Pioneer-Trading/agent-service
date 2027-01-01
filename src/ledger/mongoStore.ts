@@ -123,6 +123,10 @@ interface InSession {
 }
 
 export class MongoLedgerStore implements LedgerStore {
+  version(): number {
+    return this.database.version();
+  }
+
   retryable(err: unknown): boolean {
     return storeAway(err);
   }

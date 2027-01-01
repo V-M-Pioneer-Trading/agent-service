@@ -36,6 +36,9 @@ async function harness(make: () => Promise<LedgerHandle>) {
     transaction: <T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> => (broken === null ? handle.store.transaction(fn) : Promise.reject(new Error(broken))),
     snapshot: <T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> => (broken === null ? handle.store.snapshot(fn) : Promise.reject(new Error(broken))),
   });
+  // Whether identical reads share an answer, where the store can say when it changed. The queue's own scenarios switch it off.
+  let sharing = true;
+  Object.defineProperty(store, "version", { get: () => (sharing ? handle.store.version?.bind(handle.store) : undefined) });
   const time = { now: T0 };
   const clock = (): number => ++time.now;
   const gateway = new GatewayClient(`${url}/proxy`);
@@ -71,6 +74,9 @@ async function harness(make: () => Promise<LedgerHandle>) {
     centre,
     app,
     begun,
+    unshared: (): void => {
+      sharing = false;
+    },
     /** Lets what asks for the owner from now on through; what is held stays held. */
     passNew: (): void => {
       gate = Promise.resolve();
@@ -1650,6 +1656,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
         });
 
         it("callers of one window share one read, and count against the same limit as the reads", async () => {
+          h.unshared();
           await act("sell", 100, mining("m-1", "M1"));
           const release = h.hold();
           const server = h.app.listen(0);
@@ -1686,6 +1693,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
         });
 
         it("a shared read still runs when its first caller has left; a failed one is forgotten", async () => {
+          h.unshared();
           const release = h.hold();
           const held = read("");
           while (h.begun.reads === 0) await new Promise(setImmediate);
@@ -1744,6 +1752,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
       });
 
       it("holds only so many reads: the next one is told at once to come back, and reads answer again", async () => {
+        h.unshared();
         const release = h.hold();
         const reads = Array.from({ length: MAX_WAITING_READS + 2 }, () => request(h.app).get(`${API}/earnings`).set(PUBLIC).then((r) => r));
         // While one is held, only a refused read can answer.
@@ -1755,6 +1764,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
       });
 
       it("does not run a waiting read whose caller has left", async () => {
+        h.unshared();
         const release = h.hold();
         const held = read("");
         while (h.begun.reads === 0) await new Promise(setImmediate);
