@@ -1,14 +1,23 @@
 import { Controller, Get, Request, Route, Tags } from "@tsoa/runtime";
 import type { Request as ExpressRequest } from "express";
-import { STORE_LOCAL } from "./support";
+import { LOST_BOOKINGS_LOCAL, STORE_LOCAL } from "./support";
 
 export interface HealthStatus {
   status: "ok";
   /** Present while MongoDB (the ledger and the rank) does not answer; the service itself is up. */
   store?: "unavailable";
+  /** Present once bookings were dropped because the store did not take them in time: the ledger lacks that many. */
+  lostBookings?: number;
 }
 
-const statusOf = (req: ExpressRequest): HealthStatus => ((req.app.locals[STORE_LOCAL] as () => boolean)() ? { status: "ok" } : { status: "ok", store: "unavailable" });
+const statusOf = (req: ExpressRequest): HealthStatus => {
+  const lost = (req.app.locals[LOST_BOOKINGS_LOCAL] as () => number)();
+  return {
+    status: "ok",
+    ...((req.app.locals[STORE_LOCAL] as () => boolean)() ? {} : { store: "unavailable" }),
+    ...(lost === 0 ? {} : { lostBookings: lost }),
+  };
+};
 
 /**
  * Liveness. Mounted bare for local dev/compose and under /api/agent because

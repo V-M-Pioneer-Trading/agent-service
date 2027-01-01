@@ -17,6 +17,8 @@
  * is served again for `ROUTES_KEPT_MS`. So the queue holds at most one per window, and three answers are all that is kept. One
  * who joins counts against the same limit as a read that waits. An answer is for one agent and one current ledger, which
  * every caller looks up (once for all who ask at the same moment): after a reset the old one is not served.
+ * A store that has a `version` (every write raises it) gets this for every read here, for `KEPT_MS`, and no look-up of the
+ * ledger: what changes a ledger is a write (`http/sharedReads.ts`, meta#574).
  * A finished cycle's report (`report`) is no read: it takes no turn in the queue.
  */
 
@@ -24,6 +26,7 @@ import { rfc3339OfMillis as rfc3339 } from "../db/time";
 import { jsonPieces } from "../gateway/json";
 import { ReadQueue, STAYS, type Gone } from "../http/readQueue";
 import type { Label } from ".";
+import { KEPT_MS, SharedReads } from "../http/sharedReads";
 import { rangeOf, routesInSteps, type RoutesWindow } from "./routes";
 import { inTurns, joined } from "./steps";
 import type { LedgerRow, LedgerStore, PaymentShip, RouteCycle, RouteEntry, SumKey, SumRow, TimeRange } from "./store";
@@ -129,16 +132,6 @@ interface View {
   routeData(range: TimeRange | null): Promise<{ entries: RouteEntry[]; cycles: RouteCycle[] }>;
 }
 
-/** One window's routes answer: under way while `keptAt` is null. */
-interface Shared {
-  /** The agent and ledger it was asked for. */
-  readonly universe: string;
-  /** Whether each of its callers has left. */
-  readonly callers: Gone[];
-  result: Promise<Buffer>;
-  keptAt: number | null;
-}
-
 const orNull = (ms: number | null | undefined): string | null => (ms === null || ms === undefined ? null : rfc3339(ms));
 const total = (rows: readonly SumRow[]): bigint => rows.reduce((sum, r) => sum + r.amount, 0n);
 /** Every row but the differences: those are no ship's, kind's, contract's or cycle's. */
@@ -232,7 +225,8 @@ export class Earnings {
   private readonly queue = new ReadQueue("earnings");
   /** Entries never change, so the first labelled one is asked for only until there is one. */
   private labelledSince: number | null = null;
-  private readonly shared = new Map<RoutesWindow, Shared>();
+  private readonly shared: SharedReads;
+  private asking: ReturnType<OwnerSource> | null = null;
   /** The look-up of `universe` under way. */
   private lookingUp: Promise<string> | null = null;
 
@@ -241,11 +235,26 @@ export class Earnings {
     this.store = deps.store;
     this.agent = deps.agent;
     this.clock = deps.clock ?? Date.now;
+    this.shared = new SharedReads(this.clock, this.queue);
   }
 
   /** The same reads of the same store with a queue of their own, for the services' own calls (meta#533). */
   apart(): Earnings {
     return new Earnings(this.deps);
+  }
+
+  /** A read whose answer identical ones share, where the store can say when it changed. */
+  private async kept<T>(key: string, gone: Gone, fn: (view: View) => Promise<T>): Promise<T> {
+    const version = this.store.version?.();
+    if (version === undefined) return await this.read(gone, fn);
+    return await this.shared.get(key, await this.stamp(version), KEPT_MS, gone, (left) => this.read(left, fn));
+  }
+
+  /** The store's version and whose money it is, looked up once for all who ask at the same moment. */
+  private async stamp(version: number): Promise<string> {
+    this.asking ??= this.agent().finally(() => (this.asking = null));
+    const owner = await this.asking;
+    return JSON.stringify([version, owner?.symbol, owner?.headquarters]);
   }
 
   /** `gone` says whether the caller has left: such a read is dropped when its turn comes, before it asks the store anything. */
@@ -268,7 +277,7 @@ export class Earnings {
   }
 
   fleet(hours: number, gone: Gone = STAYS): Promise<FleetEarnings> {
-    return this.read(gone, async (view) => {
+    return this.kept(`fleet ${String(hours)}`, gone, async (view) => {
       const ranges = Array.from({ length: hours }, (_, i) => ({ from: view.now - (i + 1) * HOUR_MS, to: view.now - i * HOUR_MS }));
       const rows: SumRow[] = [];
       for (let first = 0; first < hours; first += HOURS_PER_STATEMENT) {
@@ -293,7 +302,7 @@ export class Earnings {
   }
 
   ships(hours: number, gone: Gone = STAYS): Promise<ShipsEarnings> {
-    return this.read(gone, async (view) => {
+    return this.kept(`ships ${String(hours)}`, gone, async (view) => {
       const { range, ...window } = windowOf(view, hours);
       const rows = placed(entries(await view.sums("ship", [range])), await view.paymentShips(range));
       return {
@@ -305,7 +314,7 @@ export class Earnings {
   }
 
   kinds(hours: number, gone: Gone = STAYS): Promise<KindsEarnings> {
-    return this.read(gone, async (view) => {
+    return this.kept(`kinds ${String(hours)}`, gone, async (view) => {
       const { range, ...window } = windowOf(view, hours);
       const rows = entries(await view.sums("kind", [range]));
       return {
@@ -330,38 +339,15 @@ export class Earnings {
 
   /** The answer as the JSON text to send, the same bytes for every caller it serves. */
   async routes(window: RoutesWindow, gone: Gone = STAYS): Promise<Buffer> {
-    const universe = await this.universe();
-    const found = this.shared.get(window);
-    if (found?.universe === universe) {
-      if (found.keptAt === null) {
-        return this.queue.join(() => {
-          found.callers.push(gone);
-          return found.result;
-        });
-      }
-      if (this.clock() - found.keptAt < ROUTES_KEPT_MS) return found.result;
-    }
-    const shared: Shared = { universe, callers: [gone], result: Promise.resolve(Buffer.alloc(0)), keptAt: null };
-    this.shared.set(window, shared);
-    shared.result = this.read(
-      () => shared.callers.every((left) => left()),
-      async (view) => {
+    const version = this.store.version?.();
+    const stamp = version === undefined ? await this.universe() : await this.stamp(version);
+    return await this.shared.get(`routes ${window}`, stamp, version === undefined ? ROUTES_KEPT_MS : KEPT_MS, gone, (left) =>
+      this.read(left, async (view) => {
         const data = await view.routeData(rangeOf(window, view.now));
         const answer = await routesInSteps({ window, now: view.now, countsSince: view.ledger?.countsSince ?? null, labelledSince: view.labelledSince, ...data });
         return Buffer.from(`${await inTurns(joined(jsonPieces(answer)))}\n`);
-      },
-    ).then(
-      (text) => {
-        shared.keptAt = this.clock();
-        return text;
-      },
-      (err: unknown) => {
-        // Not kept: the next caller reads again.
-        if (this.shared.get(window) === shared) this.shared.delete(window);
-        throw err;
-      },
+      }),
     );
-    return shared.result;
   }
 
   /**
@@ -378,14 +364,14 @@ export class Earnings {
   }
 
   contracts(gone: Gone = STAYS): Promise<ContractsEarnings> {
-    return this.read(gone, async (view) => {
+    return this.kept("contracts", gone, async (view) => {
       const rows = entries(await view.sums("contract", [null]));
       return { ...since(view), contracts: byKey(rows).map(([id, of]) => contractOf(id, of)) };
     });
   }
 
   cycle(cycle: string, gone: Gone = STAYS): Promise<CycleEarnings> {
-    return this.read(gone, async (view) => {
+    return this.kept(`cycle ${cycle}`, gone, async (view) => {
       // No stored label starts or ends with a space, and MySQL's comparison would ignore a trailing one.
       const rows = cycle !== cycle.trim() ? [] : entries(await view.sums("none", [null], cycle));
       return {

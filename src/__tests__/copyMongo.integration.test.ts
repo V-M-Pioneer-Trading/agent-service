@@ -3,11 +3,11 @@
  * only a real store can get wrong. In a database of its own, dropped before each test.
  */
 
-import type { MongoClient } from "mongodb";
-import { MongoCopyStore } from "../copy/mongoStore";
+import { BSON, MongoClient } from "mongodb";
+import { ASK_AGAIN_MS, MongoCopyStore } from "../copy/mongoStore";
 import type { CopyStore } from "../copy/store";
 import { LedgerDatabase } from "../db/ledgerDatabase";
-import { openMongo } from "../db/mongo";
+import { mongoTarget, openMongo } from "../db/mongo";
 import { copyScenarios } from "../testSupport/copyScenarios";
 
 const uri = process.env.TEST_MONGODB_URI;
@@ -58,8 +58,10 @@ const row = (key: string, position: number, doc = "{}"): Parameters<CopyStore["p
   });
 
   it("shows a reader everything of a transaction or nothing of it", async () => {
-    const store = new MongoCopyStore(connect());
-    const reader = new MongoCopyStore(connect());
+    const database = connect();
+    const store = new MongoCopyStore(database);
+    // The same process, as in the service: the write's start and end both make it ask.
+    const reader = new MongoCopyStore(database);
     await store.transaction(async (tx) => {
       await tx.put("ship", row("S-1", 0, "old"));
       await tx.put("ship", row("S-2", 1, "old"));
@@ -78,6 +80,27 @@ const row = (key: string, position: number, doc = "{}"): Parameters<CopyStore["p
       expect((await tx.rows("ship")).map((r) => r.doc)).toEqual(["new"]);
     });
     expect(await seen()).toEqual([["S-1:new"], T0 + 1, 1]);
+  });
+
+  it("writes a large fleet and many differences in commands far below 64 KB, which could hang for ever", async () => {
+    const sizes: number[] = [];
+    const target = mongoTarget({ srvHost: "", uri: uri ?? "" });
+    const watched = new MongoClient(target?.url ?? "", { ...target?.options, monitorCommands: true });
+    watched.on("commandStarted", (e) => sizes.push(BSON.calculateObjectSize(e.command)));
+    const database = new LedgerDatabase(watched, () => undefined, DB);
+    try {
+      const store = new MongoCopyStore(database);
+      await store.transaction(async (tx) => {
+        for (let i = 0; i < 100; i++) await tx.put("ship", { ...row(`S-${String(i)}`, i), doc: "x".repeat(2600) });
+        for (let i = 0; i < 1000; i++) await tx.addDifference(difference(`S-${String(i)}`));
+      });
+      expect((await store.rows("ship")).length).toBe(100);
+      expect(await store.latestDifferenceId()).toBe(1000n);
+    } finally {
+      await database.stop();
+      await watched.close();
+    }
+    expect(Math.max(...sizes)).toBeLessThan(48 * 1024);
   });
 
   it("leaves nothing of a transaction that fails", async () => {
@@ -101,8 +124,34 @@ const row = (key: string, position: number, doc = "{}"): Parameters<CopyStore["p
     expect((await store.row("ship", "ship-1"))?.doc).toBe("b");
   });
 
-  it("serves a process what another one wrote and removed since it last read", async () => {
-    const reader = new MongoCopyStore(connect());
+  it("asks the store nothing between two writes, and again at the latest after a minute", async () => {
+    let now = T0;
+    const database = connect();
+    const store = new MongoCopyStore(database, () => now);
+    await store.put("ship", row("S-1", 0, "old"));
+    await store.putAgent({ symbol: "MINE", doc: "{}", answeredAt: T0 });
+    const seen = async (): Promise<unknown> => [(await store.row("ship", "S-1"))?.doc, await store.latestDifferenceId(), (await store.differences(0n, 10)).length];
+    expect(await seen()).toEqual(["old", 0n, 0]);
+    const read = jest.spyOn(database, "read");
+    const transaction = jest.spyOn(database, "transaction");
+    await Promise.all([seen(), seen(), store.agent(), store.rows("ship"), store.lastReconciledAt()]);
+    expect([read.mock.calls.length, transaction.mock.calls.length]).toEqual([0, 0]);
+
+    await store.transaction(async (tx) => {
+      await tx.put("ship", row("S-1", 0, "new"));
+      await tx.addDifference(difference("S-1"));
+    });
+    expect(await seen()).toEqual(["new", 1n, 1]);
+
+    read.mockClear();
+    now += ASK_AGAIN_MS;
+    await store.agent();
+    expect(read).toHaveBeenCalled();
+  });
+
+  it("serves a process what another one wrote and removed, once it asks again", async () => {
+    let now = T0;
+    const reader = new MongoCopyStore(connect(), () => (now += ASK_AGAIN_MS));
     const writer = new MongoCopyStore(connect());
     await writer.put("ship", row("S-1", 0));
     await writer.put("contract", row("c1", 0));

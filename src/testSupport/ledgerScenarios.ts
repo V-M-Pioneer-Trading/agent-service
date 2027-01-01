@@ -33,9 +33,12 @@ async function harness(make: () => Promise<LedgerHandle>) {
   let broken: string | null = null;
   // The store, or a failure for the whole transaction once `fail` was called.
   const store: LedgerStore = Object.assign(Object.create(handle.store) as LedgerStore, {
-    transaction: <T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> => (broken === null ? handle.store.transaction(fn) : Promise.reject(new Error(broken))),
+    transaction: <T>(fn: (tx: LedgerStore) => Promise<T>, patient?: boolean): Promise<T> => (broken === null ? handle.store.transaction(fn, patient) : Promise.reject(new Error(broken))),
     snapshot: <T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> => (broken === null ? handle.store.snapshot(fn) : Promise.reject(new Error(broken))),
   });
+  // Whether identical reads share an answer, where the store can say when it changed. The queue's own scenarios switch it off.
+  let sharing = true;
+  Object.defineProperty(store, "version", { get: () => (sharing ? handle.store.version?.bind(handle.store) : undefined) });
   const time = { now: T0 };
   const clock = (): number => ++time.now;
   const gateway = new GatewayClient(`${url}/proxy`);
@@ -43,7 +46,8 @@ async function harness(make: () => Promise<LedgerHandle>) {
   const logLine = (l: string): void => void log.push(l);
   // What auth-service would say the universe's reset date is; null: it could not be read.
   const universe = { date: null as string | null };
-  const copy = new Copy({ store: new MemoryCopyStore(), ledger: new Ledger(store, logLine), universe: () => Promise.resolve(universe.date), gateway, clock, log: logLine });
+  const ledger = new Ledger(store, logLine, 100);
+  const copy = new Copy({ store: new MemoryCopyStore(), ledger, universe: () => Promise.resolve(universe.date), gateway, clock, log: logLine });
   // Holds the earnings read that is under way, at its first step.
   let gate: Promise<void> = Promise.resolve();
   // How many earnings reads got as far as their first step.
@@ -61,6 +65,15 @@ async function harness(make: () => Promise<LedgerHandle>) {
     const r = request(app).post(`${API}${path}`).set("Authorization", SESSION).set("Content-Type", "application/json").set(headers);
     return body === undefined ? r : r.send(body);
   };
+  /**
+   * On a loaded machine a store can take longer than a caller waits: the answer is then 204 while its booking is still in
+   * line or held. A scenario that looks at the ledger has to look after it.
+   */
+  const settled = async (): Promise<void> => {
+    await copy.idle();
+    const end = Date.now() + 100_000;
+    while (ledger.waiting > 0 && Date.now() < end) await new Promise((done) => setTimeout(done, 20));
+  };
   return {
     game,
     copy,
@@ -71,6 +84,9 @@ async function harness(make: () => Promise<LedgerHandle>) {
     centre,
     app,
     begun,
+    unshared: (): void => {
+      sharing = false;
+    },
     /** Lets what asks for the owner from now on through; what is held stays held. */
     passNew: (): void => {
       gate = Promise.resolve();
@@ -89,8 +105,11 @@ async function harness(make: () => Promise<LedgerHandle>) {
     post,
     get: (path: string) => request(app).get(`${API}${path}`).set("Authorization", SESSION),
     /** `POST /copy/apply`, as fleet-service sends it. */
-    apply: (path: string, data: Json, { headers = {}, receivedAt = iso(clock()) }: { headers?: Headers; receivedAt?: string } = {}) =>
-      post("/copy/apply", JSON.stringify({ method: "POST", path, body: null, data, receivedAt }), headers),
+    apply: async (path: string, data: Json, { headers = {}, receivedAt = iso(clock()) }: { headers?: Headers; receivedAt?: string } = {}) => {
+      const response = await post("/copy/apply", JSON.stringify({ method: "POST", path, body: null, data, receivedAt }), headers);
+      await settled();
+      return response;
+    },
     /** Every entry of every ledger, in the order added. */
     entries: async (): Promise<EntryRow[]> => (await Promise.all((await handle.store.ledgers()).map((l) => handle.store.entries(l.id)))).flat(),
     stop: async () => {
@@ -1650,6 +1669,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
         });
 
         it("callers of one window share one read, and count against the same limit as the reads", async () => {
+          h.unshared();
           await act("sell", 100, mining("m-1", "M1"));
           const release = h.hold();
           const server = h.app.listen(0);
@@ -1686,6 +1706,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
         });
 
         it("a shared read still runs when its first caller has left; a failed one is forgotten", async () => {
+          h.unshared();
           const release = h.hold();
           const held = read("");
           while (h.begun.reads === 0) await new Promise(setImmediate);
@@ -1744,6 +1765,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
       });
 
       it("holds only so many reads: the next one is told at once to come back, and reads answer again", async () => {
+        h.unshared();
         const release = h.hold();
         const reads = Array.from({ length: MAX_WAITING_READS + 2 }, () => request(h.app).get(`${API}/earnings`).set(PUBLIC).then((r) => r));
         // While one is held, only a refused read can answer.
@@ -1755,6 +1777,7 @@ export function ledgerScenarios(name: string, make: () => Promise<LedgerHandle>)
       });
 
       it("does not run a waiting read whose caller has left", async () => {
+        h.unshared();
         const release = h.hold();
         const held = read("");
         while (h.begun.reads === 0) await new Promise(setImmediate);

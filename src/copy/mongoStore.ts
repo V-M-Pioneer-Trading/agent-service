@@ -2,14 +2,16 @@
  * @file The stored copy in MongoDB (meta#574): the `CopyStore` of the service.
  *
  * The services read the copy every few seconds and the cluster's transfer is limited, so a process keeps what it has read.
- * Every read asks for the state document's version; when it is the one held, the answer is served from memory, else only the
- * rows written since are fetched (all of them after a removal). Nothing is served without asking, so nothing is older than
- * the store.
+ * This service is the only writer of the copy, so until it writes again a read is answered from memory and asks nothing.
+ * After a write the state document's version says what is new, and only the rows written since are fetched (all of them
+ * after a removal). The store is also asked again every `ASK_AGAIN_MS`, for what no count here can see: a write whose end
+ * was never heard of, or a database that was emptied or restored.
  *
  * A transaction starts from such a view, changes a copy of it, and writes what it changed in one batch at its end: its own
  * reads see its writes, and nobody else sees any of them before all are there.
  */
 
+import { byBytes } from "../db/byBytes";
 import type { AnyBulkWriteOperation, ClientSession, Db } from "mongodb";
 import { COPY_AGENT, COPY_CONTRACTS, COPY_STATE, DIFFERENCES, SHIPS, type CopyAgentDoc, type CopyRowDoc, type CopyStateDoc, type DifferenceDoc } from "../db/copyCollections";
 import { integer, text } from "../db/columns";
@@ -20,6 +22,10 @@ import type { AgentRow, CopyStore, Difference, Kind, NewDifference, Row } from "
 
 const COLLECTIONS: Readonly<Record<Kind, string>> = { ship: SHIPS, contract: COPY_CONTRACTS };
 const WHAT = "copy";
+/** The longest the held copy is served without asking the store. */
+export const ASK_AGAIN_MS = 60_000;
+/** Pages of the differences kept between two writes; callers choose the cursor, so their number is bounded. */
+const KEPT_PAGES = 20;
 const EMPTY: CopyStateDoc = { _id: 1, version: 0, reloadVersion: 0, reconciledAt: null, resetDate: null };
 
 /** How a symbol or an id is compared: without regard to case or accents, as MySQL's default collation did. */
@@ -187,14 +193,15 @@ class Changes implements CopyStore {
   private async commitRows(kind: Kind): Promise<void> {
     const operations: AnyBulkWriteOperation<CopyRowDoc>[] = [];
     if (this.cleared) operations.push({ deleteMany: { filter: {} } });
-    else if (this.removed[kind].size > 0) operations.push({ deleteMany: { filter: { _id: { $in: [...this.removed[kind]] } } } });
+    else for (const ids of byBytes([...this.removed[kind]])) operations.push({ deleteMany: { filter: { _id: { $in: ids } } } });
     for (const id of this.written[kind]) {
       const row = this.tables[kind].get(id);
       if (row === undefined) continue;
       const replacement = { key: row.key, position: row.position, doc: row.doc, answeredAt: new Date(row.answeredAt), v: this.version };
       operations.push({ replaceOne: { filter: { _id: id }, replacement, upsert: true } });
     }
-    if (operations.length > 0) await this.db.collection<CopyRowDoc>(COLLECTIONS[kind]).bulkWrite(operations, { session: this.session, ordered: true });
+    // By size: a whole fleet with its raw documents is far above what one command may hold (db/byBytes.ts).
+    for (const run of byBytes(operations)) await this.db.collection<CopyRowDoc>(COLLECTIONS[kind]).bulkWrite(run, { session: this.session, ordered: true });
   }
 
   private async commitDifferences(): Promise<void> {
@@ -205,12 +212,8 @@ class Changes implements CopyStore {
       .findOneAndUpdate({ _id: "copyDifference" }, { $inc: { seq: this.found.length } }, { upsert: true, returnDocument: "after", session });
     if (counter === null) throw new Error("no number for a new difference");
     const first = counter.seq - this.found.length + 1;
-    await this.db
-      .collection<DifferenceDoc>(DIFFERENCES)
-      .insertMany(
-        this.found.map((d, i) => ({ _id: first + i, detectedAt: new Date(d.detectedAt), kind: d.kind, subject: d.subject, fields: [...d.fields] })),
-        { session },
-      );
+    const docs = this.found.map((d, i) => ({ _id: first + i, detectedAt: new Date(d.detectedAt), kind: d.kind, subject: d.subject, fields: [...d.fields] }));
+    for (const run of byBytes(docs)) await this.db.collection<DifferenceDoc>(DIFFERENCES).insertMany(run, { session });
   }
 }
 
@@ -226,8 +229,34 @@ async function latestId(db: Db, session?: ClientSession): Promise<bigint> {
 
 export class MongoCopyStore implements CopyStore {
   private held: View | undefined;
+  /** What was read of the store since the copy's last write; `writes` is the count it belongs to. */
+  private kept: { writes: number; askedAt: number; view?: Promise<View> | undefined; readonly pages: Map<string, Promise<unknown>> } | undefined;
 
-  constructor(private readonly database: LedgerDatabase) {}
+  constructor(
+    private readonly database: LedgerDatabase,
+    private readonly clock: () => number = Date.now,
+  ) {}
+
+  private sinceWrite(): NonNullable<MongoCopyStore["kept"]> {
+    const writes = this.database.copyVersion();
+    const now = this.clock();
+    if (this.kept?.writes !== writes || now - this.kept.askedAt >= ASK_AGAIN_MS) this.kept = { writes, askedAt: now, pages: new Map() };
+    return this.kept;
+  }
+
+  /** One read of `key` until the next write; a failed one is not kept. */
+  private page<T>(key: string, read: () => Promise<T>): Promise<T> {
+    const { pages } = this.sinceWrite();
+    const found = pages.get(key);
+    if (found !== undefined) return found as Promise<T>;
+    const result = read().catch((err: unknown) => {
+      pages.delete(key);
+      throw err;
+    });
+    if (pages.size >= KEPT_PAGES) pages.clear();
+    pages.set(key, result);
+    return result;
+  }
 
   /** What is held, brought up to the transaction's snapshot. */
   private async load(db: Db, session: ClientSession): Promise<View> {
@@ -253,7 +282,16 @@ export class MongoCopyStore implements CopyStore {
   }
 
   /** The copy as it is now, from memory when nothing was written since it was read. */
-  private async view(): Promise<View> {
+  private view(): Promise<View> {
+    const kept = this.sinceWrite();
+    kept.view ??= this.fetch().catch((err: unknown) => {
+      kept.view = undefined;
+      throw err;
+    });
+    return kept.view;
+  }
+
+  private async fetch(): Promise<View> {
     const version = await this.database.read(
       async (db) => (await db.collection<CopyStateDoc>(COPY_STATE).findOne({ _id: 1 }, { projection: { version: 1 }, readConcern: { level: "majority" } }))?.version ?? 0,
     );
@@ -282,11 +320,11 @@ export class MongoCopyStore implements CopyStore {
   }
 
   differences(after: bigint, limit: number): Promise<Difference[]> {
-    return this.database.read((db) => findDifferences(db, after, limit));
+    return this.page(`${String(after)} ${String(limit)}`, () => this.database.read((db) => findDifferences(db, after, limit)));
   }
 
   latestDifferenceId(): Promise<bigint> {
-    return this.database.read((db) => latestId(db));
+    return this.page("latest", () => this.database.read((db) => latestId(db)));
   }
 
   transaction<T>(fn: (tx: CopyStore) => Promise<T>): Promise<T> {

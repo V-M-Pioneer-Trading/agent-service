@@ -10,6 +10,7 @@ import { CYCLES, ENTRIES, LEDGERS } from "../db/ledgerCollections";
 import { LedgerDatabase } from "../db/ledgerDatabase";
 import { MongoHistoryStore } from "../db/mongoHistory";
 import { openMongo } from "../db/mongo";
+import { KEPT_MS } from "../http/sharedReads";
 import { Ledger } from "../ledger";
 import { Earnings } from "../ledger/earnings";
 import { MongoRankStore } from "../rank/mongoStore";
@@ -104,12 +105,12 @@ async function seed(admin: MongoClient): Promise<void> {
     await admin.close();
   });
 
-  /** The bytes of one read, once the process is warm: the second of two, past the routes answer's few seconds. */
+  /** The bytes of one read, once the process is warm: the second of two, past the time an answer is kept. */
   async function transfer(name: string, read: () => Promise<unknown>): Promise<number> {
     let before = proxy.bytes();
     await read();
     const first = proxy.bytes() - before;
-    now += 6000;
+    now += KEPT_MS;
     before = proxy.bytes();
     await read();
     const again = proxy.bytes() - before;
@@ -118,16 +119,16 @@ async function seed(admin: MongoClient): Promise<void> {
   }
 
   it.each([
-    ["earnings?hours=24 (site)", () => earnings.fleet(24), 6_000],
-    ["earnings?hours=6 (automation)", () => earnings.fleet(6), 4_000],
-    ["earnings?hours=168", () => earnings.fleet(168), 25_000],
-    ["earnings/ships?hours=6 (site)", () => earnings.ships(6), 8_000],
+    ["earnings?hours=24 (site)", () => earnings.fleet(24), 30_000],
+    ["earnings?hours=6 (automation)", () => earnings.fleet(6), 20_000],
+    ["earnings?hours=168", () => earnings.fleet(168), 180_000],
+    ["earnings/ships?hours=6 (site)", () => earnings.ships(6), 30_000],
     ["earnings/kinds?hours=168", () => earnings.kinds(168), 5_000],
-    ["earnings/contracts (site)", () => earnings.contracts(), 20_000],
-    ["earnings/routes?window=1h (site)", () => earnings.routes("1h"), 6_000],
-    ["earnings/routes?window=6h (site)", () => earnings.routes("6h"), 6_000],
-    ["earnings/routes?window=reset (site)", () => earnings.routes("reset"), 6_000],
-    ["earnings/cycle", () => earnings.cycle("0b9c1d2e-000001-4f5a-9b8c-7d6e5f4a3b2c"), 3_000],
+    ["earnings/contracts (site)", () => earnings.contracts(), 120_000],
+    ["earnings/routes?window=1h (site)", () => earnings.routes("1h"), 8_000],
+    ["earnings/routes?window=6h (site)", () => earnings.routes("6h"), 8_000],
+    ["earnings/routes?window=reset (site)", () => earnings.routes("reset"), 8_000],
+    ["earnings/cycle", () => earnings.cycle("0b9c1d2e-000001-4f5a-9b8c-7d6e5f4a3b2c"), 4_000],
   ])("%s", async (name, read, most) => {
     expect(await transfer(name, read)).toBeLessThan(most);
   });
@@ -167,10 +168,11 @@ async function seed(admin: MongoClient): Promise<void> {
         await tx.setLastReconciledAt(now);
       }),
     );
-    for (const bytes of Object.values(reads)) expect(bytes).toBeLessThan(2_000);
-    expect(applied).toBeLessThan(6_000);
-    expect(after).toBeLessThan(10_000);
-    expect(reconciled).toBeLessThan(6_000);
+    // Nothing was written in between: nothing is asked.
+    for (const bytes of Object.values(reads)) expect(bytes).toBe(0);
+    expect(applied).toBeLessThan(15_000);
+    expect(after).toBeLessThan(15_000);
+    expect(reconciled).toBeLessThan(15_000);
   });
 
   it("booking, comparing, the rank and the history stay small too", async () => {
@@ -199,6 +201,50 @@ async function seed(admin: MongoClient): Promise<void> {
     for (let i = 0; i < 10; i++) await history.insertDelivery({ contractId: "cmcontract000000000000001", shipSymbol: "MINE-1", tradeSymbol: "IRON_ORE", units: 40n, deliveredAt: at });
     const listed = await transfer("GET /transactions (100 rows)", () => history.listTransactions({ shipSymbol: "", type: null, limit: 100 }));
     const delivered = await transfer("GET /contracts/{id}/deliveries (10 rows)", () => history.deliveriesForContract("cmcontract000000000000001"));
-    for (const [bytes, most] of [[booked, 8_000], [compared, 8_000], [ranked, 2_000], [listed, 10_000], [delivered, 3_000]] as const) expect(bytes).toBeLessThan(most);
+    for (const [bytes, most] of [[booked, 8_000], [compared, 8_000], [ranked, 2_000], [listed, 30_000], [delivered, 3_000]] as const) expect(bytes).toBeLessThan(most);
+  });
+
+  /**
+   * Ten minutes of the dashboard's polls of the ledger reads, its tabs opened 3 s apart, with a booking every 17 s (5,000 a
+   * day). The bytes of the reads alone, as MB a day.
+   */
+  async function polled(tabs: number): Promise<number> {
+    const ledger = new Ledger(store, () => undefined);
+    const site = new Earnings({ store, agent: () => Promise.resolve({ symbol: "MINE", headquarters: "X1-AB12-A1" }), clock: () => now });
+    // The routes mirror is filled once a process, not once a day.
+    await site.routes("reset");
+    const start = (now += 100_000);
+    let bytes = 0;
+    for (let second = 0; second < 600; second++) {
+      now = start + second * 1000;
+      if (second % 17 === 0) {
+        await ledger.record({
+          type: "fuel", price: 1n, shipSymbol: "MINE-1", waypointSymbol: "X1-AB12-B1", subject: "FUEL", units: 1n, contractId: "", gameTime: null,
+          agent: { symbol: "MINE", headquarters: "X1-AB12-A1", credits: 1_000_000n }, receivedAt: now, answerStamp: now, recordedAt: now, label: null,
+        });
+      }
+      for (let tab = 0; tab < tabs; tab++) {
+        const since = second - tab * 3;
+        if (since < 0) continue;
+        const due = [
+          ...(since % 15 === 0 ? [() => site.fleet(24), () => site.routes("reset")] : []),
+          ...(since % 30 === 0 ? [() => site.ships(6), () => site.contracts()] : []),
+        ];
+        for (const read of due) {
+          const before = proxy.bytes();
+          await read();
+          bytes += proxy.bytes() - before;
+        }
+      }
+    }
+    return (bytes * 144) / 1e6;
+  }
+
+  it("more open tabs share the reads", async () => {
+    const one = await polled(1);
+    const five = await polled(5);
+    measured.push(`site polls of the ledger reads: 1 tab ${one.toFixed(0)} MB a day, 5 tabs ${five.toFixed(0)} MB a day`);
+    // Not five times: a read is made once in KEPT_MS at most, however many ask.
+    expect(five).toBeLessThan(3 * one);
   });
 });

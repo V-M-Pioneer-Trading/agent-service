@@ -7,7 +7,7 @@
 import type { ClientSession, Db, Document, Filter } from "mongodb";
 import { integer, text } from "../db/columns";
 import { COUNTERS, CYCLES, ENTRIES, LEDGERS, type CounterName, type CycleDoc, type EntryDoc, type LedgerDoc } from "../db/ledgerCollections";
-import type { LedgerDatabase } from "../db/ledgerDatabase";
+import { storeAway, type LedgerDatabase } from "../db/ledgerDatabase";
 import { COLLATION } from "../db/mongo";
 import { inTurns, mapped } from "./steps";
 import type { CheckedRead, EntryRow, LedgerRow, LedgerStore, NewLedger, PaymentShip, RouteCycle, RouteEntry, SumKey, SumQuery, SumRow, TimeRange, Who } from "./store";
@@ -123,6 +123,14 @@ interface InSession {
 }
 
 export class MongoLedgerStore implements LedgerStore {
+  version(): number {
+    return this.database.version();
+  }
+
+  retryable(err: unknown): boolean {
+    return storeAway(err);
+  }
+
   /** `bound` is the transaction this store belongs to, if it does. */
   constructor(
     private readonly database: LedgerDatabase,
@@ -144,13 +152,13 @@ export class MongoLedgerStore implements LedgerStore {
     return found.seq;
   }
 
-  private inTransaction<T>(kind: "read" | "write", fn: (tx: LedgerStore) => Promise<T>): Promise<T> {
+  private inTransaction<T>(kind: "read" | "write", fn: (tx: LedgerStore) => Promise<T>, patient = false): Promise<T> {
     if (this.bound !== undefined) return fn(this);
-    return this.database.transaction(kind, (db, session) => fn(new MongoLedgerStore(this.database, { db, session }, this.mirrors)));
+    return this.database.transaction(kind, (db, session) => fn(new MongoLedgerStore(this.database, { db, session }, this.mirrors)), undefined, patient);
   }
 
-  transaction<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> {
-    return this.inTransaction("write", fn);
+  transaction<T>(fn: (tx: LedgerStore) => Promise<T>, patient?: boolean): Promise<T> {
+    return this.inTransaction("write", fn, patient);
   }
 
   snapshot<T>(fn: (tx: LedgerStore) => Promise<T>): Promise<T> {

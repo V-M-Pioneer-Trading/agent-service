@@ -29,6 +29,8 @@ export interface StoredRank {
 }
 
 export interface RankStore {
+  /** As `LedgerStore.version`. */
+  version?(): number;
   read(): Promise<StoredRank>;
   /** Takes the right to walk: the generation to store into, or null when a walk began after `notAfter`. */
   claim(at: number, notAfter: number): Promise<bigint | null>;
